@@ -101,7 +101,9 @@ class Smb(host: String, share: String, user: String, pass: String) : Remote {
 
     init {
         try {
-            val session = client.connect(host).authenticate(AuthenticationContext(user, pass.toCharArray(), ""))
+            // no username = guest; an empty-user context makes smbj crash deriving keys from a null session key
+            val auth = if (user.isEmpty()) AuthenticationContext.guest() else AuthenticationContext(user, pass.toCharArray(), "")
+            val session = client.connect(host).authenticate(auth)
             disk = session.connectShare(share) as DiskShare
         } catch (t: Throwable) {
             client.close() // wrong password etc.: don't leak the connection threads

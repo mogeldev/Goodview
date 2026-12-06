@@ -12,8 +12,8 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0"
-        // libmpv bundles ~12 MB of native libs per ABI; add "x86_64" to run on an emulator
-        ndk { abiFilters += listOf("arm64-v8a") }
+        // libmpv bundles ~12 MB of native libs per ABI; `-Pemulator` adds x86_64 for the Android emulator
+        ndk { abiFilters += listOf("arm64-v8a") + if (providers.gradleProperty("emulator").isPresent) listOf("x86_64") else emptyList() }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

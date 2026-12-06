@@ -12,6 +12,10 @@ import android.view.WindowManager
 import android.widget.ImageView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -25,6 +29,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -64,7 +70,7 @@ class MainActivity : ComponentActivity() {
         // keep decrypted content out of screenshots and the recent-apps thumbnail
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         cacheDir.listFiles()?.forEach { it.delete() } // leftover decrypted files from a crash
-        setContent { MaterialTheme { Scaffold { pad -> Box(Modifier.padding(pad).fillMaxSize()) { App(cacheDir) } } } }
+        setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { App(cacheDir) } } }
     }
 }
 
@@ -103,11 +109,14 @@ fun App(cache: File) {
             else -> lock()
         }
     }
-    if (v == null) Login { vault = it; stack = listOf("" to "/") }
-    else Box {
+    // Login and Browser stay clear of the system bars and keyboard; the viewer is drawn edge to edge
+    if (v == null) Box(Modifier.safeDrawingPadding()) { Login { vault = it; stack = listOf("" to "/") } }
+    else Box(Modifier.fillMaxSize()) {
         // Browser stays composed under the viewer, so closing a file keeps the listing and scroll position
-        Browser(v, stack.last().first, stack.joinToString("/") { it.second }.replace("//", "/"),
-            onDir = { stack = stack + (it.ref to it.name) }, onFile = { list, i -> open = list to i })
+        Box(Modifier.safeDrawingPadding()) {
+            Browser(v, stack.last().first, stack.joinToString("/") { it.second }.replace("//", "/"),
+                onDir = { stack = stack + (it.ref to it.name) }, onFile = { list, i -> open = list to i })
+        }
         open?.let { (list, i) -> Viewer(v, list, i, cache) }
     }
 }
@@ -137,9 +146,12 @@ fun Login(onUnlocked: (Vault) -> Unit) {
 
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(!smb, { f["type"] = "dav" }); Text("WebDAV")
-            Spacer(Modifier.width(16.dp))
-            RadioButton(smb, { f["type"] = "smb" }); Text("SMB")
+            for ((label, type) in listOf("WebDAV" to "dav", "SMB" to "smb")) {
+                val on = smb == (type == "smb")
+                // the whole option (circle + label) is the tap target, not just the small circle
+                Row(Modifier.selectable(on, role = Role.RadioButton) { f["type"] = type }.padding(end = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically) { RadioButton(on, onClick = null); Text(label) }
+            }
         }
         field(if (smb) "Host" else "WebDAV URL (https://host/dav/)", "server")
         if (smb) field("Share", "share")
@@ -199,6 +211,15 @@ private fun ext(name: String) = name.substringAfterLast('.', "").lowercase()
 
 @Composable
 fun Viewer(vault: Vault, media: List<VEntry>, start: Int, cache: File) {
+    // fullscreen while viewing: hide status and navigation bars, a swipe from the edge shows them briefly.
+    // On start (not once) because Android may show them again after the app returns from the background.
+    val window = LocalActivity.current?.window
+    LifecycleStartEffect(window) {
+        val bars = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars?.hide(WindowInsetsCompat.Type.systemBars())
+        onStopOrDispose { bars?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
     val pager = rememberPagerState(start) { media.size }
     HorizontalPager(pager, Modifier.fillMaxSize().background(Color.Black), key = { media[it].ref }) { i ->
         Page(vault, media[i], cache, active = pager.settledPage == i)
@@ -210,7 +231,7 @@ fun Viewer(vault: Vault, media: List<VEntry>, start: Int, cache: File) {
 fun Page(vault: Vault, e: VEntry, cache: File, active: Boolean) {
     val kind = ext(e.name)
     // shortcut: whole file is decrypted to cache before showing (no streaming/seek-on-demand); upgrade for huge videos
-    val tmp = remember(e) { File.createTempFile("v", ".$kind", cache) }
+    val tmp = remember(e) { File.createTempFile("view", ".$kind", cache) /* prefix needs >= 3 chars */ }
     DisposableEffect(tmp) { onDispose { tmp.delete() } } // never leave plaintext behind
     var drawable by remember(e) { mutableStateOf<Drawable?>(null) }
     var ready by remember(e) { mutableStateOf(false) }
@@ -287,7 +308,10 @@ fun MpvVideo(file: File) {
     var dur by remember { mutableFloatStateOf(1f) }
     // a SliderState's range is fixed, so it is rebuilt once the real duration is known
     val seek = remember(dur) { SliderState(0f, 0, 0f..dur) }
-    DisposableEffect(mpv) { onDispose { dead.set(true); mpv.detachSurface(); mpv.destroy() } }
+    val loaded = remember { AtomicBoolean() }
+    // video output off before the surface goes, else mpv tries to rebuild it on a missing surface
+    fun detach() { mpv.setPropertyString("vo", "null"); mpv.setOptionString("force-window", "no"); mpv.detachSurface() }
+    DisposableEffect(mpv) { onDispose { dead.set(true); detach(); mpv.destroy() } }
     // Home / screen off: losing the surface does not stop mpv, so the audio would keep playing
     LifecycleStartEffect(mpv) { onStopOrDispose { if (!dead.get()) mpv.setPropertyBoolean("pause", true) } }
     LaunchedEffect(mpv, seek) {
@@ -307,19 +331,22 @@ fun MpvVideo(file: File) {
                             if (dead.get()) return
                             mpv.attachSurface(h.surface)
                             mpv.setOptionString("force-window", "yes")
-                            mpv.command(arrayOf("loadfile", file.absolutePath))
+                            // first surface: load the file; surface back after Home: just turn video output on again
+                            if (loaded.compareAndSet(false, true)) mpv.command(arrayOf("loadfile", file.absolutePath))
+                            else mpv.setPropertyString("vo", "gpu")
                         }
                         override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {
                             if (!dead.get()) mpv.setPropertyString("android-surface-size", "${w}x$hh")
                         }
-                        override fun surfaceDestroyed(h: SurfaceHolder) { if (!dead.get()) mpv.detachSurface() }
+                        override fun surfaceDestroyed(h: SurfaceHolder) { if (!dead.get()) detach() }
                     })
                 }
             },
         )
         // move the thumb while dragging, seek once on release
         Slider(seek, onValueChange = { seek.value = it },
-            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp),
+            // lifted off the bottom edge, where a swipe opens the hidden navigation bar
+            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 32.dp),
             onValueChangeFinished = { mpv.command(arrayOf("seek", seek.value.toString(), "absolute")) })
     }
 }
