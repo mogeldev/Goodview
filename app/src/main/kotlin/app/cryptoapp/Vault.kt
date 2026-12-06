@@ -19,8 +19,8 @@ import java.util.concurrent.Executors
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-/** [ref] is the directory ID for folders, the remote path of the encrypted file for files. */
-class VEntry(val name: String, val isDir: Boolean, val ref: String)
+/** [ref] is the directory ID for folders, the remote path of the encrypted file for files. [size]: cleartext bytes, -1 unknown. */
+class VEntry(val name: String, val isDir: Boolean, val ref: String, val size: Long = -1)
 
 /** Read-only Cryptomator vault, format 8 (SIV_GCM and SIV_CTRMAC). */
 class Vault(private val remote: Remote, private val root: String, password: String) {
@@ -75,7 +75,8 @@ class Vault(private val remote: Remote, private val root: String, password: Stri
         val c9s = e.name.endsWith(".c9s")
         if (!c9s && !e.name.endsWith(".c9r")) return null
         val base = p(dir, e.name)
-        val inner = if (c9s || e.isDir) remote.list(base).map { it.name } else emptyList()
+        val inner = if (c9s || e.isDir) remote.list(base) else emptyList()
+        val innerNames = inner.map { it.name }
         // shortened names keep the full encrypted name in name.c9s
         val enc = if (c9s) read(p(base, "name.c9s")) else e.name
         val name = try {
@@ -86,11 +87,18 @@ class Vault(private val remote: Remote, private val root: String, password: Stri
             return null
         }
         return when {
-            "dir.c9r" in inner -> VEntry(name, true, read(p(base, "dir.c9r")))
-            c9s && "contents.c9r" in inner -> VEntry(name, false, p(base, "contents.c9r"))
-            !c9s && !e.isDir -> VEntry(name, false, base)
+            "dir.c9r" in innerNames -> VEntry(name, true, read(p(base, "dir.c9r")))
+            c9s && "contents.c9r" in innerNames -> VEntry(name, false, p(base, "contents.c9r"), plainSize(inner.first { it.name == "contents.c9r" }.size))
+            !c9s && !e.isDir -> VEntry(name, false, base, plainSize(e.size))
             else -> null // symlink
         }
+    }
+
+    /** Cleartext size from the stored size: minus the file header and each chunk's overhead. -1 if unknown or invalid. */
+    private fun plainSize(stored: Long): Long = try {
+        cryptor.fileContentCryptor().cleartextSize(stored - cryptor.fileHeaderCryptor().headerSize())
+    } catch (x: IllegalArgumentException) {
+        -1
     }
 
     /** Decrypts (and authenticates) the file at [ref] into [out]. Stops with [InterruptedIOException] once [cancelled] is true. */

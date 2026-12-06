@@ -26,4 +26,4 @@ The APK is in `app/build/outputs/apk/debug/`. It is built for 64-bit ARM (`arm64
 
 ## Built on
 
-[cryptolib](https://github.com/cryptomator/cryptolib) (Cryptomator's crypto library, AGPL-3.0), [libmpv](https://github.com/jarnedemeulemeester/libmpv-android) (GPL-3.0), [smbj](https://github.com/hierynomus/smbj), OkHttp, Jetpack Compose.
+[cryptolib](https://github.com/cryptomator/cryptolib) (Cryptomator's crypto library, AGPL-3.0), [libmpv](https://github.com/jarnedemeulemeester/libmpv-android) (GPL-3.0), [smbj](https://github.com/hierynomus/smbj), OkHttp, Jetpack Compose. Headings use [Space Grotesk](https://github.com/floriankarsten/space-grotesk) (SIL Open Font License, see `licenses/`).

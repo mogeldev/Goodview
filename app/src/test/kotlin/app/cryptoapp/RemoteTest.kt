@@ -15,11 +15,12 @@ class RemoteTest {
               <d:response><d:href>/remote.php/dav/files/u/My%20Vault/d/AB/</d:href>
                 <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
               <d:response><d:href>/remote.php/dav/files/u/My%20Vault/d/AB/abc%3D%3D.c9r</d:href>
-                <d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat></d:response>
+                <d:propstat><d:prop><d:resourcetype/><d:getcontentlength>1234</d:getcontentlength></d:prop></d:propstat></d:response>
               <d:response><d:href>/remote.php/dav/files/u/My%20Vault/d/AB/sub.c9r/</d:href>
                 <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
             </d:multistatus>"""
         assertEquals(listOf("abc==.c9r" to false, "sub.c9r" to true), parse(xml, "remote.php/dav/files/u/My Vault/d/AB"))
+        assertEquals(1234L, parsePropfind(xml.byteInputStream(), "remote.php/dav/files/u/My Vault/d/AB".split('/')).first().size)
     }
 
     @Test fun parsesApacheStyleWithFullUrlsAndUnencodedSpace() {

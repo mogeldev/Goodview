@@ -26,7 +26,7 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 class LocalRemote(private val root: File) : Remote {
-    override fun list(path: String) = File(root, path).listFiles()!!.map { Entry(it.name, it.isDirectory) }
+    override fun list(path: String) = File(root, path).listFiles()!!.map { Entry(it.name, it.isDirectory, it.length()) }
     override fun open(path: String): InputStream = File(root, path).inputStream()
     override fun close() {}
 }
@@ -79,6 +79,8 @@ class VaultTest {
             val top = v.list("").associateBy { it.name }
             assertEquals(setOf("photo.jpg", longName, "Sub"), top.keys)
             assertEquals("hello", read(v, top.getValue("photo.jpg")))
+            assertEquals(5L, top.getValue("photo.jpg").size) // cleartext size, from the stored size alone
+            assertEquals(4L, top.getValue(longName).size)
             assertEquals("long", read(v, top.getValue(longName)))
             assertTrue(top.getValue("Sub").isDir)
             val sub = v.list(top.getValue("Sub").ref).single()

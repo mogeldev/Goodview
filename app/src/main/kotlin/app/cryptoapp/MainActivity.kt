@@ -6,48 +6,56 @@ import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.os.SystemClock
+import android.text.format.Formatter
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
 import android.widget.ImageView
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import dev.jdtech.mpv.MPVLib
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
+import dev.jdtech.mpv.MPVLib
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -55,6 +63,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
@@ -66,25 +75,30 @@ private const val LOCK_AFTER_MS = 5 * 60_000L
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        // dark UI everywhere, so light status and navigation bar icons
+        enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
         // keep decrypted content out of screenshots and the recent-apps thumbnail
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         cacheDir.listFiles()?.forEach { it.delete() } // leftover decrypted files from a crash
-        setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { App(cacheDir) } } }
+        setContent { MidnightTheme { Surface(Modifier.fillMaxSize(), color = Mid.Bg) { App(cacheDir) } } }
     }
 }
 
+/** An open vault plus what the gallery header says about it. */
+class Session(val vault: Vault, val name: String, val proto: String)
+
 @Composable
 fun App(cache: File) {
-    var vault by remember { mutableStateOf<Vault?>(null) }
-    var stack by remember { mutableStateOf(listOf("" to "/")) } // (dirId, display name)
+    var session by remember { mutableStateOf<Session?>(null) }
+    var stack by remember { mutableStateOf(listOf("" to "")) } // (dirId, folder name), root first
     var open by remember { mutableStateOf<Pair<List<VEntry>, Int>?>(null) }
-    val v = vault
+    val s = session
     // Off the main thread: SMB logoff is network I/O. Plaintext is deleted here too, because in the background
     // Compose pauses recomposition, so the viewer (which deletes its own file) only goes away once the app is reopened.
     fun lock() {
-        vault?.let { thread { cache.listFiles()?.forEach(File::delete); it.close() } }
-        vault = null; open = null
+        session?.let { thread { cache.listFiles()?.forEach(File::delete); it.vault.close() } }
+        session = null; open = null
     }
 
     // Auto-lock: only after LOCK_AFTER_MS in the background, never while the app is on screen (e.g. watching a video).
@@ -102,7 +116,7 @@ fun App(cache: File) {
         }
     }
 
-    BackHandler(v != null) {
+    BackHandler(s != null) {
         when {
             open != null -> open = null
             stack.size > 1 -> stack = stack.dropLast(1)
@@ -110,19 +124,20 @@ fun App(cache: File) {
         }
     }
     // Login and Browser stay clear of the system bars and keyboard; the viewer is drawn edge to edge
-    if (v == null) Box(Modifier.safeDrawingPadding()) { Login { vault = it; stack = listOf("" to "/") } }
+    if (s == null) Box(Modifier.safeDrawingPadding()) { Login { session = it; stack = listOf("" to it.name) } }
     else Box(Modifier.fillMaxSize()) {
         // Browser stays composed under the viewer, so closing a file keeps the listing and scroll position
         Box(Modifier.safeDrawingPadding()) {
-            Browser(v, stack.last().first, stack.joinToString("/") { it.second }.replace("//", "/"),
+            Browser(s.vault, stack.last().first, stack.last().second, s.proto, canGoUp = stack.size > 1,
+                onUp = { stack = stack.dropLast(1) }, onLock = { lock() },
                 onDir = { stack = stack + (it.ref to it.name) }, onFile = { list, i -> open = list to i })
         }
-        open?.let { (list, i) -> Viewer(v, list, i, cache) }
+        open?.let { (list, i) -> Viewer(s.vault, list, i, cache, onClose = { open = null }) }
     }
 }
 
 @Composable
-fun Login(onUnlocked: (Vault) -> Unit) {
+fun Login(onUnlocked: (Session) -> Unit) {
     val prefs = LocalContext.current.getSharedPreferences("conn", Context.MODE_PRIVATE)
     val saved = listOf("type", "server", "share", "user", "vaultPath")
     val f = remember { mutableStateMapOf<String, String>().apply { saved.forEach { put(it, prefs.getString(it, "") ?: "") } } }
@@ -133,84 +148,179 @@ fun Login(onUnlocked: (Vault) -> Unit) {
     // plain remember, not rememberTextFieldState: that one is saveable and would put passwords into saved instance state
     val pass = remember { TextFieldState() }
     val vaultPass = remember { TextFieldState() }
+    // no saved connection yet: show its fields straight away
+    var editing by remember { mutableStateOf(f["server"].isNullOrBlank()) }
+
+    val server = f["server"].orEmpty().trim()
+    val host = if (smb) server else server.toHttpUrlOrNull()?.host ?: server
+    val folder = f["vaultPath"].orEmpty().trim('/', ' ')
+    val where = listOf(if (smb) f["share"].orEmpty().trim() else "", folder).filter { it.isNotEmpty() }.joinToString(" / ")
+    val proto = if (smb) "SMB" else "WebDAV"
 
     @Composable
     fun field(label: String, key: String) = OutlinedTextField(
         value = f[key] ?: "", onValueChange = { f[key] = it }, label = { Text(label) }, singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(),
     )
 
     @Composable
     fun secret(label: String, state: TextFieldState) =
-        OutlinedSecureTextField(state, Modifier.fillMaxWidth(), label = { Text(label) })
+        OutlinedSecureTextField(state, Modifier.fillMaxWidth(), label = { Text(label) }, shape = RoundedCornerShape(14.dp))
 
-    Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            for ((label, type) in listOf("WebDAV" to "dav", "SMB" to "smb")) {
-                val on = smb == (type == "smb")
-                // the whole option (circle + label) is the tap target, not just the small circle
-                Row(Modifier.selectable(on, role = Role.RadioButton) { f["type"] = type }.padding(end = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically) { RadioButton(on, onClick = null); Text(label) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).heightIn(min = maxHeight).padding(horizontal = 28.dp, vertical = 32.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Box(Modifier.size(56.dp).background(Mid.Accent, RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
+                    Icon(Glyph.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
+                }
+                Text("Goodview", fontFamily = Grotesk, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = Mid.Text)
+                Text("Unlock a vault to view its photos and videos.", fontSize = 15.sp, color = Mid.Muted)
             }
+            Column(Modifier.padding(vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                // the saved connection as a card; Change opens its fields
+                Row(
+                    Modifier.fillMaxWidth().background(Mid.Surface, RoundedCornerShape(18.dp)).padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    IconTile(Glyph.Server, Mid.AccentSoft)
+                    Column(Modifier.weight(1f)) {
+                        Text(host.ifEmpty { "No connection yet" }, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Mid.Text,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (where.isEmpty()) proto else "$proto · $where", fontSize = 13.sp, color = Mid.Muted,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    TextButton(onClick = { editing = !editing }) {
+                        Text(if (editing) "Done" else "Change", color = Mid.AccentSoft, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    }
+                }
+                if (editing) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Pill("WebDAV", !smb) { f["type"] = "dav" }
+                        Pill("SMB", smb) { f["type"] = "smb" }
+                    }
+                    field(if (smb) "Host" else "WebDAV URL (https://host/dav/)", "server")
+                    if (smb) field("Share", "share")
+                    field(if (smb) "Username (empty for guest)" else "Username", "user")
+                    secret("Password", pass)
+                    field("Vault folder (contains vault.cryptomator)", "vaultPath")
+                }
+                secret("Vault password", vaultPass)
+                error?.let { Text(it, color = Mid.Error, fontSize = 14.sp) }
+                Button(
+                    enabled = !busy, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().height(54.dp),
+                    onClick = {
+                        busy = true; error = null
+                        prefs.edit().apply { saved.forEach { putString(it, f[it] ?: "") } }.apply() // secrets are never stored
+                        val p = pass.text.toString()
+                        val vp = vaultPass.text.toString()
+                        val name = folder.substringAfterLast('/').ifEmpty { if (smb) f["share"].orEmpty().trim().ifEmpty { "Vault" } else "Vault" }
+                        scope.launch {
+                            try {
+                                val vault = withContext(Dispatchers.IO) {
+                                    val remote: Remote = if (smb) Smb(server, f["share"]!!.trim(), f["user"] ?: "", p)
+                                    else WebDav(server, f["user"] ?: "", p)
+                                    val v = try { Vault(remote, folder, vp) } catch (t: Throwable) { remote.close(); throw t }
+                                    // user left (Back) while unlocking: nobody will ever close this vault, so do it now
+                                    if (!isActive) v.close()
+                                    v
+                                }
+                                onUnlocked(Session(vault, name, proto))
+                            } catch (t: Throwable) { error = t.message ?: t.toString() }
+                            busy = false
+                        }
+                    },
+                ) { Text(if (busy) "Unlocking…" else "Unlock", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+            }
+            Text("Locks by itself after 5 minutes in the background", fontSize = 12.sp, color = Mid.Muted,
+                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
         }
-        field(if (smb) "Host" else "WebDAV URL (https://host/dav/)", "server")
-        if (smb) field("Share", "share")
-        field("Username", "user")
-        secret("Password", pass)
-        field("Vault folder (contains vault.cryptomator)", "vaultPath")
-        secret("Vault password", vaultPass)
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Button(enabled = !busy, onClick = {
-            busy = true; error = null
-            prefs.edit().apply { saved.forEach { putString(it, f[it] ?: "") } }.apply() // secrets are never stored
-            val p = pass.text.toString()
-            val vp = vaultPass.text.toString()
-            scope.launch {
-                try {
-                    onUnlocked(withContext(Dispatchers.IO) {
-                        val remote: Remote = if (smb) Smb(f["server"]!!.trim(), f["share"]!!.trim(), f["user"] ?: "", p)
-                        else WebDav(f["server"]!!.trim(), f["user"] ?: "", p)
-                        val vault = try { Vault(remote, f["vaultPath"]!!.trim('/', ' '), vp) }
-                        catch (t: Throwable) { remote.close(); throw t }
-                        // user left (Back) while unlocking: nobody will ever close this vault, so do it now
-                        if (!isActive) vault.close()
-                        vault
-                    })
-                } catch (t: Throwable) { error = t.message ?: t.toString() }
-                busy = false
-            }
-        }) { Text(if (busy) "Unlocking…" else "Unlock") }
     }
 }
 
 @Composable
-fun Browser(vault: Vault, dirId: String, title: String, onDir: (VEntry) -> Unit, onFile: (List<VEntry>, Int) -> Unit) {
+fun Browser(
+    vault: Vault, dirId: String, title: String, proto: String, canGoUp: Boolean,
+    onUp: () -> Unit, onLock: () -> Unit, onDir: (VEntry) -> Unit, onFile: (List<VEntry>, Int) -> Unit,
+) {
     var rows by remember(dirId) { mutableStateOf<List<VEntry>?>(null) }
     var error by remember(dirId) { mutableStateOf<String?>(null) }
+    var filter by remember { mutableStateOf("All") }
     LaunchedEffect(dirId) {
         try { rows = withContext(Dispatchers.IO) { vault.list(dirId).sortedWith(compareBy({ !it.isDir }, { it.name.lowercase() })) } }
         catch (t: Throwable) { ensureActive(); error = t.message ?: t.toString() } // screen already left (vault closed): stay quiet
     }
-    val media = rows.orEmpty().filter { !it.isDir && ext(it.name) in MEDIA } // swipe set = this folder's media
-    Column {
-        Text(title, Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium)
-        error?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
-        if (rows == null && error == null) CircularProgressIndicator(Modifier.padding(16.dp))
-        LazyColumn {
-            items(rows.orEmpty()) { e ->
-                val ok = e.isDir || ext(e.name) in MEDIA
-                Text((if (e.isDir) "📁 " else "") + e.name,
-                    Modifier.fillMaxWidth().clickable(ok) { if (e.isDir) onDir(e) else onFile(media, media.indexOf(e)) }.padding(16.dp),
-                    color = if (ok) Color.Unspecified else Color.Gray)
+    val shown = rows.orEmpty().filter {
+        it.isDir || when (filter) { "Photos" -> ext(it.name) in IMAGES; "Videos" -> ext(it.name) in VIDEOS; else -> true }
+    }
+    val media = shown.filter { !it.isDir && ext(it.name) in MEDIA } // swipe set = what the list shows
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = if (canGoUp) 4.dp else 24.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (canGoUp) IconButton(onClick = onUp) { Icon(Glyph.Back, contentDescription = "Back", tint = Mid.Text) }
+            Column(Modifier.weight(1f)) {
+                Text(title, fontFamily = Grotesk, fontWeight = FontWeight.Bold, fontSize = 26.sp, color = Mid.Text,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(rows?.let { "${it.size} items · $proto" } ?: proto, fontSize = 13.sp, color = Mid.Muted)
             }
+            IconButton(onClick = onLock, modifier = Modifier.size(44.dp).background(Mid.Surface, RoundedCornerShape(14.dp))) {
+                Icon(Glyph.Lock, contentDescription = "Lock vault", tint = Mid.Text, modifier = Modifier.size(20.dp))
+            }
+        }
+        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (option in listOf("All", "Photos", "Videos")) Pill(option, filter == option) { filter = option }
+        }
+        Spacer(Modifier.height(8.dp))
+        error?.let { Text(it, color = Mid.Error, modifier = Modifier.padding(24.dp)) }
+        if (rows == null && error == null) CircularProgressIndicator(Modifier.padding(24.dp), color = Mid.Accent)
+        if (rows != null && shown.isEmpty()) Text("Nothing here", color = Mid.Muted, modifier = Modifier.padding(24.dp))
+        LazyColumn(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            items(shown, key = { it.ref }) { e ->
+                FileRow(e) { if (e.isDir) onDir(e) else onFile(media, media.indexOf(e)) }
+            }
+        }
+    }
+}
+
+/** One list row: icon, name, and format + size (no previews, by design). */
+@Composable
+private fun FileRow(e: VEntry, onClick: () -> Unit) {
+    val kind = ext(e.name)
+    val ok = e.isDir || kind in MEDIA
+    val ctx = LocalContext.current
+    val meta = when {
+        e.isDir -> "Folder"
+        !ok -> "Not supported"
+        e.size >= 0 -> kind.uppercase() + " · " + Formatter.formatShortFileSize(ctx, e.size)
+        else -> kind.uppercase()
+    }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(enabled = ok, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        IconTile(
+            when { e.isDir -> Glyph.Folder; kind in VIDEOS -> Glyph.Play; kind in IMAGES -> Glyph.Image; else -> Glyph.File },
+            if (ok) Mid.AccentSoft else Mid.Muted,
+        )
+        Column(Modifier.weight(1f)) {
+            Text(e.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = if (ok) Mid.Text else Mid.Muted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(meta, fontSize = 13.sp, color = Mid.Muted)
         }
     }
 }
 
 private fun ext(name: String) = name.substringAfterLast('.', "").lowercase()
 
+private fun clock(seconds: Float) = seconds.toInt().coerceAtLeast(0).let { "%d:%02d".format(it / 60, it % 60) }
+
 @Composable
-fun Viewer(vault: Vault, media: List<VEntry>, start: Int, cache: File) {
+fun Viewer(vault: Vault, media: List<VEntry>, start: Int, cache: File, onClose: () -> Unit) {
     // fullscreen while viewing: hide status and navigation bars, a swipe from the edge shows them briefly.
     // On start (not once) because Android may show them again after the app returns from the background.
     val window = LocalActivity.current?.window
@@ -221,14 +331,30 @@ fun Viewer(vault: Vault, media: List<VEntry>, start: Int, cache: File) {
         onStopOrDispose { bars?.show(WindowInsetsCompat.Type.systemBars()) }
     }
     val pager = rememberPagerState(start) { media.size }
-    HorizontalPager(pager, Modifier.fillMaxSize().background(Color.Black), key = { media[it].ref }) { i ->
-        Page(vault, media[i], cache, active = pager.settledPage == i)
+    var chrome by remember { mutableStateOf(true) } // top bar and video controls; a tap toggles them
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        HorizontalPager(pager, Modifier.fillMaxSize(), key = { media[it].ref }) { i ->
+            Page(vault, media[i], cache, active = pager.settledPage == i, chrome = chrome, onTap = { chrome = !chrome })
+        }
+        if (chrome) Row(
+            Modifier.fillMaxWidth().background(Mid.Overlay)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            IconButton(onClick = onClose) { Icon(Glyph.Close, contentDescription = "Close", tint = Color.White) }
+            Column(Modifier.weight(1f)) {
+                Text(media[pager.currentPage].name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${pager.currentPage + 1} of ${media.size}", fontSize = 12.sp, color = Mid.OverlayText)
+            }
+        }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class) // transformable(canPan) lets the pager swipe at 1x
 @Composable
-fun Page(vault: Vault, e: VEntry, cache: File, active: Boolean) {
+fun Page(vault: Vault, e: VEntry, cache: File, active: Boolean, chrome: Boolean, onTap: () -> Unit) {
     val kind = ext(e.name)
     // shortcut: whole file is decrypted to cache before showing (no streaming/seek-on-demand); upgrade for huge videos
     val tmp = remember(e) { File.createTempFile("view", ".$kind", cache) /* prefix needs >= 3 chars */ }
@@ -258,9 +384,9 @@ fun Page(vault: Vault, e: VEntry, cache: File, active: Boolean) {
     }
 
     Box(Modifier.fillMaxSize(), Alignment.Center) {
-        error?.let { Text(it, color = Color.White) }
-        if (!ready && error == null) CircularProgressIndicator()
-        if (ready && active && kind in VIDEOS) MpvVideo(tmp)
+        error?.let { Text(it, color = Color.White, modifier = Modifier.padding(24.dp)) }
+        if (!ready && error == null) CircularProgressIndicator(color = Mid.Accent)
+        if (ready && active && kind in VIDEOS) MpvVideo(tmp, chrome, onTap)
         drawable?.let { d -> if (ready) {
             var scale by remember { mutableFloatStateOf(1f) }
             var off by remember { mutableStateOf(Offset.Zero) }
@@ -272,7 +398,9 @@ fun Page(vault: Vault, e: VEntry, cache: File, active: Boolean) {
             AndroidView(
                 modifier = Modifier.fillMaxSize()
                     .onSizeChanged { box = it }
-                    .pointerInput(Unit) { detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 3f; off = Offset.Zero }) }
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { onTap() }, onDoubleTap = { scale = if (scale > 1f) 1f else 3f; off = Offset.Zero })
+                    }
                     .transformable(tf, canPan = { scale > 1f }) // at 1x the pager gets the horizontal swipe
                     .graphicsLayer(scaleX = scale, scaleY = scale, translationX = off.x, translationY = off.y),
                 factory = { ImageView(it) },
@@ -293,9 +421,9 @@ internal fun clampPan(o: Offset, viewW: Int, viewH: Int, imgW: Int, imgH: Int, s
     return Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
 }
 
-/** libmpv: hardware decoding where possible, FFmpeg software decoding otherwise. Tap = pause/resume. */
+/** libmpv: hardware decoding where possible, FFmpeg software decoding otherwise. Tap toggles the controls. */
 @Composable
-fun MpvVideo(file: File) {
+fun MpvVideo(file: File, chrome: Boolean, onTap: () -> Unit) {
     val ctx = LocalContext.current
     val dead = remember { AtomicBoolean() }
     val mpv = remember {
@@ -306,6 +434,7 @@ fun MpvVideo(file: File) {
         }
     }
     var dur by remember { mutableFloatStateOf(1f) }
+    var paused by remember { mutableStateOf(false) }
     // a SliderState's range is fixed, so it is rebuilt once the real duration is known
     val seek = remember(dur) { SliderState(0f, 0, 0f..dur) }
     val loaded = remember { AtomicBoolean() }
@@ -318,12 +447,13 @@ fun MpvVideo(file: File) {
         while (true) {
             if (!seek.isDragging) mpv.getPropertyDouble("time-pos")?.let { seek.value = it.toFloat().coerceIn(0f, dur) }
             mpv.getPropertyDouble("duration")?.let { dur = it.toFloat().coerceAtLeast(1f) }
+            mpv.getPropertyBoolean("pause")?.let { paused = it } // mpv owns the state (it also pauses itself at the end)
             delay(500)
         }
     }
     Box(Modifier.fillMaxSize()) {
         AndroidView(
-            modifier = Modifier.fillMaxSize().clickable { mpv.command(arrayOf("cycle", "pause")) }, // mpv owns the state (it also pauses itself at the end)
+            modifier = Modifier.fillMaxSize().clickable(onClick = onTap),
             factory = { c ->
                 SurfaceView(c).apply {
                     holder.addCallback(object : SurfaceHolder.Callback {
@@ -343,10 +473,30 @@ fun MpvVideo(file: File) {
                 }
             },
         )
-        // move the thumb while dragging, seek once on release
-        Slider(seek, onValueChange = { seek.value = it },
-            // lifted off the bottom edge, where a swipe opens the hidden navigation bar
-            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 32.dp),
-            onValueChangeFinished = { mpv.command(arrayOf("seek", seek.value.toString(), "absolute")) })
+        if (chrome) Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Mid.Overlay)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // move the thumb while dragging, seek once on release
+            Slider(seek, onValueChange = { seek.value = it },
+                onValueChangeFinished = { mpv.command(arrayOf("seek", seek.value.toString(), "absolute")) },
+                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Mid.Accent, inactiveTrackColor = Mid.Line))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(clock(seek.value), fontSize = 13.sp, color = Mid.OverlayText)
+                FilledIconButton(
+                    onClick = {
+                        // at the end mpv holds the last frame (keep-open); Play then starts over
+                        if (paused && mpv.getPropertyBoolean("eof-reached") == true) mpv.command(arrayOf("seek", "0", "absolute"))
+                        mpv.command(arrayOf("cycle", "pause")); paused = !paused
+                    },
+                    shape = CircleShape, modifier = Modifier.size(56.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White, contentColor = Color.Black),
+                ) { Icon(if (paused) Glyph.Play else Glyph.Pause, contentDescription = if (paused) "Play" else "Pause", modifier = Modifier.size(22.dp)) }
+                Text(clock(dur), fontSize = 13.sp, color = Mid.OverlayText)
+            }
+            Text("Swipe sideways for the next file", fontSize = 12.sp, color = Mid.Muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+        }
     }
 }

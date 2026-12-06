@@ -22,7 +22,8 @@ import java.net.URI
 import java.util.EnumSet
 import javax.xml.parsers.DocumentBuilderFactory
 
-class Entry(val name: String, val isDir: Boolean)
+/** [size] is the stored (encrypted) size in bytes, 0 when the server does not say. */
+class Entry(val name: String, val isDir: Boolean, val size: Long = 0)
 
 /** Minimal read-only file access. Paths are '/'-separated and relative to the share / base URL; "" is the root. */
 interface Remote : AutoCloseable {
@@ -50,7 +51,8 @@ internal fun parsePropfind(xml: InputStream, self: List<String>): List<Entry> {
         val r = rs.item(i) as Element
         val href = r.getElementsByTagNameNS("DAV:", "href").item(0)?.textContent?.trim() ?: return@mapNotNull null
         val s = segs(URI(href.replace(" ", "%20")).path) // some servers send unencoded spaces
-        if (s == self || s.isEmpty()) null else Entry(s.last(), r.getElementsByTagNameNS("DAV:", "collection").length > 0)
+        val size = r.getElementsByTagNameNS("DAV:", "getcontentlength").item(0)?.textContent?.trim()?.toLongOrNull() ?: 0
+        if (s == self || s.isEmpty()) null else Entry(s.last(), r.getElementsByTagNameNS("DAV:", "collection").length > 0, size)
     }
 }
 
@@ -77,7 +79,7 @@ class WebDav(base: String, user: String, pass: String) : Remote {
 
     override fun list(path: String): List<Entry> {
         val u = url(path, true)
-        val body = """<?xml version="1.0"?><propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>"""
+        val body = """<?xml version="1.0"?><propfind xmlns="DAV:"><prop><resourcetype/><getcontentlength/></prop></propfind>"""
             .toRequestBody("application/xml".toMediaType())
         val req = request(u).method("PROPFIND", body).header("Depth", "1").build()
         http.newCall(req).execute().use { r ->
@@ -115,7 +117,7 @@ class Smb(host: String, share: String, user: String, pass: String) : Remote {
 
     override fun list(path: String): List<Entry> = disk.list(p(path))
         .filter { it.fileName != "." && it.fileName != ".." }
-        .map { Entry(it.fileName, it.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value != 0L) }
+        .map { Entry(it.fileName, it.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value != 0L, it.endOfFile) }
 
     override fun open(path: String): InputStream {
         val f = disk.openFile(p(path), EnumSet.of(AccessMask.GENERIC_READ), null,
