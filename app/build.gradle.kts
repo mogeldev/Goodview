@@ -1,0 +1,38 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "app.cryptoapp"
+    compileSdk { version = release(37) { minorApiLevel = 1 } } // libmpv needs 37, Compose 1.13 needs 37.1
+    defaultConfig {
+        applicationId = "app.cryptoapp"
+        minSdk = 28 // ImageDecoder (images + animated GIF) needs API 28
+        targetSdk = 36
+        versionCode = 1
+        versionName = "1.0"
+        // libmpv bundles ~12 MB of native libs per ABI; add "x86_64" to run on an emulator
+        ndk { abiFilters += listOf("arm64-v8a") }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildFeatures { compose = true }
+    packaging { resources { excludes += setOf("META-INF/*.kotlin_module", "META-INF/versions/**", "META-INF/DEPENDENCIES", "META-INF/INDEX.LIST", "META-INF/{AL2.0,LGPL2.1}") } }
+}
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1") // auto-lock watches start/stop
+    implementation("dev.jdtech.mpv:libmpv:1.1.0") // libmpv + FFmpeg: hw decode, software fallback, nearly all formats
+    implementation("org.cryptomator:cryptolib:2.4.0") // official Cryptomator crypto library
+    implementation("com.google.code.gson:gson:2.15.0") // used directly by Vault, not only via cryptolib
+    implementation("com.hierynomus:smbj:0.15.0")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+
+    testImplementation("junit:junit:4.13.2")
+}

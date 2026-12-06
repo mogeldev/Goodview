@@ -1,0 +1,25 @@
+# Goodview
+
+Android viewer for [Cryptomator](https://github.com/cryptomator/cryptomator) vaults.
+Opens password vaults (format 8) on a WebDAV server or SMB share and shows the photos, GIFs and videos inside.
+
+- **Images:** JPEG, PNG, WebP, GIF (animated), BMP, HEIC/HEIF, AVIF (Android 12+). Swipe between files, pinch or double-tap to zoom.
+- **Video:** libmpv with FFmpeg: hardware decoding where possible, software decoding otherwise (MP4, MKV, WebM, AVI, MOV, WMV, FLV, TS and more).
+- **Storage:** WebDAV (Basic auth; plain `http://` only for local network addresses) and SMB.
+- **Privacy:** files are decrypted one at a time into app-private storage and deleted when you leave them. Screenshots are blocked. The vault locks after 5 minutes in the background.
+
+Read-only: the app never changes your vault. Cryptomator Hub vaults are not supported.
+
+## Build
+
+Needs JDK 17+ and the Android SDK (platform 37.1). Set `sdk.dir` in `local.properties`, then:
+
+```
+./gradlew assembleDebug testDebugUnitTest
+```
+
+The APK is in `app/build/outputs/apk/debug/`. It is built for 64-bit ARM (`arm64-v8a`) only.
+
+## Built on
+
+[cryptolib](https://github.com/cryptomator/cryptolib) (Cryptomator's crypto library, AGPL-3.0), [libmpv](https://github.com/jarnedemeulemeester/libmpv-android) (GPL-3.0), [smbj](https://github.com/hierynomus/smbj), OkHttp, Jetpack Compose.
