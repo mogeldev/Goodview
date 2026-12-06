@@ -20,6 +20,10 @@ Needs JDK 17+ and the Android SDK (platform 37.1). Set `sdk.dir` in `local.prope
 
 The APK is in `app/build/outputs/apk/debug/`. It is built for 64-bit ARM (`arm64-v8a`) only.
 
+## License
+
+[AGPL-3.0](LICENSE). Goodview builds on cryptolib (AGPL-3.0) and libmpv (GPL-3.0), so it uses a licence compatible with both.
+
 ## Built on
 
 [cryptolib](https://github.com/cryptomator/cryptolib) (Cryptomator's crypto library, AGPL-3.0), [libmpv](https://github.com/jarnedemeulemeester/libmpv-android) (GPL-3.0), [smbj](https://github.com/hierynomus/smbj), OkHttp, Jetpack Compose.
