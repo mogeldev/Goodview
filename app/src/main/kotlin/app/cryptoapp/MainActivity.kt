@@ -1,6 +1,5 @@
 package app.cryptoapp
 
-import android.content.Context
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
@@ -28,13 +27,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.clearText
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -46,7 +40,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,7 +59,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
@@ -129,8 +121,8 @@ fun App(cache: File) {
             else -> lock()
         }
     }
-    // Login and Browser stay clear of the system bars and keyboard; the viewer is drawn edge to edge
-    if (s == null) Box(Modifier.safeDrawingPadding()) { Login { session = it; stack = listOf("" to it.name) } }
+    // Vaults and Browser stay clear of the system bars and keyboard; the viewer is drawn edge to edge
+    if (s == null) Box(Modifier.safeDrawingPadding()) { Vaults { session = it; stack = listOf("" to it.name) } }
     else Box(Modifier.fillMaxSize()) {
         // Browser stays composed under the viewer, so closing a file keeps the listing and scroll position
         Box(Modifier.safeDrawingPadding()) {
@@ -139,135 +131,6 @@ fun App(cache: File) {
                 onDir = { stack = stack + (it.ref to it.name) }, onFile = { list, i -> open = list to i })
         }
         open?.let { (list, i) -> Viewer(s.vault, list, i, cache, onClose = { open = null }) }
-    }
-}
-
-@Composable
-fun Login(onUnlocked: (Session) -> Unit) {
-    val prefs = LocalContext.current.getSharedPreferences("conn", Context.MODE_PRIVATE)
-    val saved = listOf("type", "server", "share", "user", "vaultPath")
-    val f = remember { mutableStateMapOf<String, String>().apply { saved.forEach { put(it, prefs.getString(it, "") ?: "") } } }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    val smb = f["type"] == "smb"
-    // plain remember, not rememberTextFieldState: that one is saveable and would put passwords into saved instance state
-    val pass = remember { TextFieldState(unseal(prefs.getString("pass", null)).orEmpty()) }
-    var keepPass by remember { mutableStateOf(prefs.contains("pass")) }
-    // a saved password belongs to the saved server: drop it once the connection is changed, so it never reaches another server
-    val savedPass = remember { pass.text.toString() }
-    fun connChanged() { if (savedPass.isNotEmpty() && pass.text.toString() == savedPass) pass.clearText() }
-    // no password saved (or it can't be decrypted): the field must be on screen even with the connection card collapsed
-    val askPass = remember { pass.text.isEmpty() }
-    val vaultPass = remember { TextFieldState() }
-    // no saved connection yet: show its fields straight away
-    var editing by remember { mutableStateOf(f["server"].isNullOrBlank()) }
-
-    val server = f["server"].orEmpty().trim()
-    val host = if (smb) server else server.toHttpUrlOrNull()?.host ?: server
-    val folder = f["vaultPath"].orEmpty().trim('/', ' ')
-    val where = listOf(if (smb) f["share"].orEmpty().trim() else "", folder).filter { it.isNotEmpty() }.joinToString(" / ")
-    val proto = if (smb) "SMB" else "WebDAV"
-
-    @Composable
-    fun field(label: String, key: String) = OutlinedTextField(
-        value = f[key] ?: "", onValueChange = { f[key] = it; if (key == "server" || key == "user") connChanged() }, label = { Text(label) }, singleLine = true,
-        shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(),
-    )
-
-    @Composable
-    fun secret(label: String, state: TextFieldState) =
-        OutlinedSecureTextField(state, Modifier.fillMaxWidth(), label = { Text(label) }, shape = RoundedCornerShape(14.dp))
-
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        Column(
-            Modifier.verticalScroll(rememberScrollState()).heightIn(min = maxHeight).padding(horizontal = 28.dp, vertical = 32.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Box(Modifier.size(56.dp).background(Mid.Accent, RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
-                    Icon(Glyph.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
-                }
-                Text("Goodview", fontFamily = Grotesk, fontWeight = FontWeight.Bold, fontSize = 30.sp, color = Mid.Text)
-                Text("Unlock a vault to view its photos and videos.", fontSize = 15.sp, color = Mid.Muted)
-            }
-            Column(Modifier.padding(vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                // the saved connection as a card; Change opens its fields
-                Row(
-                    Modifier.fillMaxWidth().background(Mid.Surface, RoundedCornerShape(18.dp)).padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    IconTile(Glyph.Server, Mid.AccentSoft)
-                    Column(Modifier.weight(1f)) {
-                        Text(host.ifEmpty { "No connection yet" }, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Mid.Text,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (where.isEmpty()) proto else "$proto · $where", fontSize = 13.sp, color = Mid.Muted,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    TextButton(onClick = { editing = !editing }) {
-                        Text(if (editing) "Done" else "Change", color = Mid.AccentSoft, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    }
-                }
-                if (editing) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Pill("WebDAV", !smb) { if (smb) connChanged(); f["type"] = "dav" }
-                        Pill("SMB", smb) { if (!smb) connChanged(); f["type"] = "smb" }
-                    }
-                    field(if (smb) "Host" else "WebDAV URL (https://host/dav/)", "server")
-                    if (smb) field("Share", "share")
-                    field(if (smb) "Username (empty for guest)" else "Username", "user")
-                }
-                if (editing || (askPass && !f["user"].isNullOrBlank())) {
-                    secret("Password", pass)
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                            .toggleable(keepPass, role = Role.Checkbox) { keepPass = it },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(keepPass, onCheckedChange = null, modifier = Modifier.padding(12.dp))
-                        Text("Remember password on this device", fontSize = 14.sp, color = Mid.Text)
-                    }
-                }
-                if (editing) {
-                    field("Vault folder (contains vault.cryptomator)", "vaultPath")
-                }
-                secret("Vault password", vaultPass)
-                error?.let { Text(it, color = Mid.Error, fontSize = 14.sp) }
-                Button(
-                    enabled = !busy, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().height(54.dp),
-                    onClick = {
-                        busy = true; error = null
-                        val p = pass.text.toString()
-                        // the vault password is never stored; the connection password only if asked, Keystore-encrypted
-                        val sealed = if (keepPass && p.isNotEmpty()) runCatching { seal(p) }.getOrNull() else null
-                        val conn = saved.associateWith { f[it] ?: "" } // what this attempt uses, even if fields change meanwhile
-                        val vp = vaultPass.text.toString()
-                        val name = folder.substringAfterLast('/').ifEmpty { if (smb) f["share"].orEmpty().trim().ifEmpty { "Vault" } else "Vault" }
-                        scope.launch {
-                            try {
-                                val vault = withContext(Dispatchers.IO) {
-                                    val remote: Remote = if (smb) Smb(server, f["share"]!!.trim(), f["user"] ?: "", p)
-                                    else WebDav(server, f["user"] ?: "", p)
-                                    val v = try { Vault(remote, folder, vp) } catch (t: Throwable) { remote.close(); throw t }
-                                    // user left (Back) while unlocking: nobody will ever close this vault, so do it now
-                                    if (!isActive) v.close()
-                                    v
-                                }
-                                // saved only once it worked, so a typo is never remembered
-                                prefs.edit().apply {
-                                    conn.forEach { (k, v) -> putString(k, v) }
-                                    if (sealed != null) putString("pass", sealed) else remove("pass")
-                                }.apply()
-                                onUnlocked(Session(vault, name, proto))
-                            } catch (t: Throwable) { error = t.message ?: t.toString() }
-                            busy = false
-                        }
-                    },
-                ) { Text(if (busy) "Unlocking…" else "Unlock", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
-            }
-            Text("Locks by itself after 5 minutes in the background", fontSize = 12.sp, color = Mid.Muted,
-                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-        }
     }
 }
 

@@ -81,6 +81,8 @@ object Glyph {
     val Close = icon(true, "M6 6l12 12", "M18 6L6 18")
     val Play = icon(false, "M8 5v14l11-7z")
     val Pause = icon(false, "M7 5h3v14H7z", "M14 5h3v14h-3z")
+    val Plus = icon(true, "M12 5v14", "M5 12h14")
+    val Edit = icon(true, "M4 20h4L19 9l-4-4L4 16v4z", "M13.5 6.5l4 4")
 }
 
 /** Round-cornered square holding an icon, as in the design's list rows and connection card. */

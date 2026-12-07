@@ -5,7 +5,7 @@ Opens password vaults (format 8) on a WebDAV server or SMB share and shows the p
 
 - **Images:** JPEG, PNG, WebP, GIF (animated), BMP, HEIC/HEIF, AVIF (Android 12+). Swipe between files, pinch or double-tap to zoom.
 - **Video:** libmpv with FFmpeg: hardware decoding where possible, software decoding otherwise (MP4, MKV, WebM, AVI, MOV, WMV, FLV, TS and more).
-- **Storage:** WebDAV (Basic auth; plain `http://` only for local network addresses) and SMB.
+- **Storage:** WebDAV (Basic auth; plain `http://` only for local network addresses) and SMB. Save several servers, each with several vaults; the server password can be remembered (encrypted with an Android Keystore key), the vault password never is.
 - **Privacy:** files are decrypted one at a time into app-private storage and deleted when you leave them. Screenshots are blocked. The vault locks after 5 minutes in the background.
 
 Read-only: the app never changes your vault. Cryptomator Hub vaults are not supported.
