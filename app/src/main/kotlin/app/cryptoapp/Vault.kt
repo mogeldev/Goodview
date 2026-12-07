@@ -25,6 +25,8 @@ class VEntry(val name: String, val isDir: Boolean, val ref: String, val size: Lo
 /** Read-only Cryptomator vault, format 8 (SIV_GCM and SIV_CTRMAC). */
 class Vault(private val remote: Remote, private val root: String, password: String) {
     private val cryptor: Cryptor
+    // folders and long names cost extra round trips each, so list() resolves 8 at a time; threads start on first use
+    private val pool = Executors.newFixedThreadPool(8)
 
     init {
         val jwt = read(p(root, "vault.cryptomator")).trim().split('.')
@@ -60,14 +62,11 @@ class Vault(private val remote: Remote, private val root: String, password: Stri
     fun list(dirId: String): List<VEntry> {
         val h = cryptor.fileNameCryptor().hashDirectoryId(dirId)
         val dir = p(root, "d", h.take(2), h.drop(2))
-        val entries = remote.list(dir)
-        // folders and long names cost extra round trips each, so resolve 8 at a time
-        val pool = Executors.newFixedThreadPool(8)
+        val futures = remote.list(dir).map { e -> pool.submit(Callable { resolve(dir, dirId, e) }) }
         try {
-            return entries.map { e -> pool.submit(Callable { resolve(dir, dirId, e) }) }
-                .mapNotNull { f -> try { f.get() } catch (x: ExecutionException) { throw x.cause ?: x } }
+            return futures.mapNotNull { f -> try { f.get() } catch (x: ExecutionException) { throw x.cause ?: x } }
         } finally {
-            pool.shutdownNow()
+            futures.forEach { it.cancel(true) } // after an error, stop fetching the rest (no-op for finished ones)
         }
     }
 
@@ -118,5 +117,5 @@ class Vault(private val remote: Remote, private val root: String, password: Stri
         }
     }
 
-    fun close() { cryptor.destroy(); remote.close() }
+    fun close() { pool.shutdownNow(); cryptor.destroy(); remote.close() }
 }

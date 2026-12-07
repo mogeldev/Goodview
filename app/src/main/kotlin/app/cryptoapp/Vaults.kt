@@ -66,6 +66,23 @@ internal fun serversJson(list: List<Server>): String = gson.toJson(list)
 private fun SharedPreferences.saveServers(list: List<Server>) =
     edit().putString("servers", serversJson(list)).apply { LEGACY.forEach { remove(it) } }.apply()
 
+/**
+ * The sealed password an edited server keeps. A saved password belongs to one exact connection:
+ * once its protocol, URL or user changes it is dropped, so it never reaches another server.
+ */
+internal fun keptPass(old: Server?, new: Server, forget: Boolean): String =
+    if (old != null && !forget && old.type == new.type && old.url == new.url && old.user == new.user) old.pass else ""
+
+/**
+ * What to store after a successful unlock: "" for nothing, the [saved] (sealed) password when it was used as is,
+ * or the [typed] one sealed. [used] is the password the unlock actually sent.
+ */
+internal fun passToSave(keep: Boolean, typed: String, used: String, saved: String, seal: (String) -> String): String = when {
+    !keep || used.isEmpty() -> ""
+    typed.isEmpty() -> saved
+    else -> seal(typed)
+}
+
 private sealed interface Screen {
     data object Home : Screen
     data class EditServer(val s: Int) : Screen // s = -1: new server
@@ -215,15 +232,17 @@ private fun ServerForm(old: Server?, onBack: () -> Unit, onSave: (Server) -> Uni
     var confirmDelete by remember { mutableStateOf(false) }
     val smb = type == "smb"
     val u = url.trim()
-    // a saved password belongs to this exact connection: changing it drops the password, so it never reaches another server
-    val keepPass = old != null && old.pass.isNotEmpty() && !forget && old.type == type && old.url == u && old.user == user
+    val draft = Server(type, u, user, vaults = old?.vaults.orEmpty())
+    val kept = keptPass(old, draft, forget)
+    val keepPass = kept.isNotEmpty()
     val badUrl = !smb && u.isNotEmpty() && u.toHttpUrlOrNull() == null
 
     Form(if (old == null) "Add server" else "Edit server", onBack) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        // fixed once the server exists: its vaults' share fields only make sense for its protocol
+        if (old == null) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Pill("WebDAV", !smb) { type = "dav" }
             Pill("SMB", smb) { type = "smb" }
-        }
+        } else Text("${old.proto} server", fontSize = 14.sp, color = Mid.Muted)
         if (smb) Field("Host", url, { url = it }, "Name or IP address, e.g. nas.local")
         else Field("WebDAV URL", url, { url = it }, if (badUrl) "Enter a full URL starting with https://" else "e.g. https://cloud.example.com/remote.php/dav/files/me/", badUrl)
         Field("Username", user, { user = it }, if (smb) "Empty for guest access" else null)
@@ -236,7 +255,7 @@ private fun ServerForm(old: Server?, onBack: () -> Unit, onSave: (Server) -> Uni
             else -> Text("You enter the password when you unlock a vault, and can let the app remember it there.", fontSize = 14.sp, color = Mid.Muted)
         }
         MainButton(if (old == null) "Next: add a vault" else "Save", enabled = u.isNotEmpty() && !badUrl) {
-            onSave(Server(type, u, user, if (keepPass) old.pass else "", old?.vaults.orEmpty()))
+            onSave(draft.copy(pass = kept))
         }
         if (old != null) TextButton(onClick = { confirmDelete = true }, Modifier.fillMaxWidth()) { Text("Delete server", color = Mid.Error) }
     }
@@ -308,11 +327,7 @@ private fun UnlockForm(srv: Server, link: VaultLink, onBack: () -> Unit, onPass:
             val p = typed.ifEmpty { saved.orEmpty() }
             val vp = vaultPass.text.toString()
             // the vault password is never stored; the server password only if asked, Keystore-encrypted
-            val sealed = when {
-                !keep || p.isEmpty() -> ""
-                typed.isEmpty() -> srv.pass
-                else -> runCatching { seal(typed) }.getOrDefault("")
-            }
+            val sealed = passToSave(keep, typed, p, srv.pass) { runCatching { seal(it) }.getOrDefault("") }
             scope.launch {
                 try {
                     val vault = withContext(Dispatchers.IO) {

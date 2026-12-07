@@ -24,6 +24,24 @@ class ServersTest {
         assertEquals(emptyList<Server>(), loadServers(null) { null })
     }
 
+    @Test fun savedPasswordNeverFollowsAChangedConnection() {
+        val old = Server("dav", "https://a/dav/", "me", "sealed")
+        assertEquals("sealed", keptPass(old, old.copy(pass = ""), forget = false))
+        assertEquals("", keptPass(old, old.copy(url = "https://b/dav/"), forget = false))
+        assertEquals("", keptPass(old, old.copy(user = "you"), forget = false))
+        assertEquals("", keptPass(old, old.copy(type = "smb"), forget = false))
+        assertEquals("", keptPass(old, old, forget = true))
+        assertEquals("", keptPass(null, old, forget = false))
+    }
+
+    @Test fun storesThePasswordOnlyWhenAsked() {
+        val seal = { p: String -> "sealed:$p" }
+        assertEquals("", passToSave(keep = false, typed = "pw", used = "pw", saved = "old", seal = seal))
+        assertEquals("sealed:pw", passToSave(keep = true, typed = "pw", used = "pw", saved = "old", seal = seal))
+        assertEquals("old", passToSave(keep = true, typed = "", used = "pw", saved = "old", seal = seal)) // saved one used as is
+        assertEquals("", passToSave(keep = true, typed = "", used = "", saved = "", seal = seal)) // nothing to store
+    }
+
     @Test fun savedServersRoundTrip() {
         val list = listOf(
             Server("dav", "https://h/dav/", "u", "sealed", listOf(VaultLink("", "A"), VaultLink("", "B/C"))),
