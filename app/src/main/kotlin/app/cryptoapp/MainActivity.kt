@@ -29,9 +29,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -44,6 +46,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,6 +104,9 @@ fun App(cache: File) {
         session = null; open = null
     }
 
+    // Android rebuilt or closed the screen (e.g. keyboard attached): the session is lost, so close it properly
+    DisposableEffect(Unit) { onDispose { lock() } }
+
     // Auto-lock: only after LOCK_AFTER_MS in the background, never while the app is on screen (e.g. watching a video).
     val scope = rememberCoroutineScope()
     var stoppedAt by remember { mutableLongStateOf(0L) }
@@ -146,7 +152,13 @@ fun Login(onUnlocked: (Session) -> Unit) {
     val scope = rememberCoroutineScope()
     val smb = f["type"] == "smb"
     // plain remember, not rememberTextFieldState: that one is saveable and would put passwords into saved instance state
-    val pass = remember { TextFieldState() }
+    val pass = remember { TextFieldState(unseal(prefs.getString("pass", null)).orEmpty()) }
+    var keepPass by remember { mutableStateOf(prefs.contains("pass")) }
+    // a saved password belongs to the saved server: drop it once the connection is changed, so it never reaches another server
+    val savedPass = remember { pass.text.toString() }
+    fun connChanged() { if (savedPass.isNotEmpty() && pass.text.toString() == savedPass) pass.clearText() }
+    // no password saved (or it can't be decrypted): the field must be on screen even with the connection card collapsed
+    val askPass = remember { pass.text.isEmpty() }
     val vaultPass = remember { TextFieldState() }
     // no saved connection yet: show its fields straight away
     var editing by remember { mutableStateOf(f["server"].isNullOrBlank()) }
@@ -159,7 +171,7 @@ fun Login(onUnlocked: (Session) -> Unit) {
 
     @Composable
     fun field(label: String, key: String) = OutlinedTextField(
-        value = f[key] ?: "", onValueChange = { f[key] = it }, label = { Text(label) }, singleLine = true,
+        value = f[key] ?: "", onValueChange = { f[key] = it; if (key == "server" || key == "user") connChanged() }, label = { Text(label) }, singleLine = true,
         shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(),
     )
 
@@ -198,13 +210,25 @@ fun Login(onUnlocked: (Session) -> Unit) {
                 }
                 if (editing) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Pill("WebDAV", !smb) { f["type"] = "dav" }
-                        Pill("SMB", smb) { f["type"] = "smb" }
+                        Pill("WebDAV", !smb) { if (smb) connChanged(); f["type"] = "dav" }
+                        Pill("SMB", smb) { if (!smb) connChanged(); f["type"] = "smb" }
                     }
                     field(if (smb) "Host" else "WebDAV URL (https://host/dav/)", "server")
                     if (smb) field("Share", "share")
                     field(if (smb) "Username (empty for guest)" else "Username", "user")
+                }
+                if (editing || (askPass && !f["user"].isNullOrBlank())) {
                     secret("Password", pass)
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .toggleable(keepPass, role = Role.Checkbox) { keepPass = it },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(keepPass, onCheckedChange = null, modifier = Modifier.padding(12.dp))
+                        Text("Remember password on this device", fontSize = 14.sp, color = Mid.Text)
+                    }
+                }
+                if (editing) {
                     field("Vault folder (contains vault.cryptomator)", "vaultPath")
                 }
                 secret("Vault password", vaultPass)
@@ -213,8 +237,10 @@ fun Login(onUnlocked: (Session) -> Unit) {
                     enabled = !busy, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().height(54.dp),
                     onClick = {
                         busy = true; error = null
-                        prefs.edit().apply { saved.forEach { putString(it, f[it] ?: "") } }.apply() // secrets are never stored
                         val p = pass.text.toString()
+                        // the vault password is never stored; the connection password only if asked, Keystore-encrypted
+                        val sealed = if (keepPass && p.isNotEmpty()) runCatching { seal(p) }.getOrNull() else null
+                        val conn = saved.associateWith { f[it] ?: "" } // what this attempt uses, even if fields change meanwhile
                         val vp = vaultPass.text.toString()
                         val name = folder.substringAfterLast('/').ifEmpty { if (smb) f["share"].orEmpty().trim().ifEmpty { "Vault" } else "Vault" }
                         scope.launch {
@@ -227,6 +253,11 @@ fun Login(onUnlocked: (Session) -> Unit) {
                                     if (!isActive) v.close()
                                     v
                                 }
+                                // saved only once it worked, so a typo is never remembered
+                                prefs.edit().apply {
+                                    conn.forEach { (k, v) -> putString(k, v) }
+                                    if (sealed != null) putString("pass", sealed) else remove("pass")
+                                }.apply()
                                 onUnlocked(Session(vault, name, proto))
                             } catch (t: Throwable) { error = t.message ?: t.toString() }
                             busy = false
