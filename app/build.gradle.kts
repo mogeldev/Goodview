@@ -10,8 +10,8 @@ android {
         applicationId = "app.cryptoapp"
         minSdk = 28 // ImageDecoder (images + animated GIF) needs API 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
         // libmpv bundles ~12 MB of native libs per ABI; `-Pemulator` adds x86_64 for the Android emulator
         ndk { abiFilters += listOf("arm64-v8a") + if (providers.gradleProperty("emulator").isPresent) listOf("x86_64") else emptyList() }
     }
