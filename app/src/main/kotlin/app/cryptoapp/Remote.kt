@@ -18,12 +18,15 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import org.w3c.dom.Element
 import java.io.FileNotFoundException
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.URI
 import java.util.EnumSet
 import java.util.concurrent.ConcurrentHashMap
@@ -32,10 +35,14 @@ import javax.xml.parsers.DocumentBuilderFactory
 /** [size] is the stored (encrypted) size in bytes, 0 when the server does not say. */
 class Entry(val name: String, val isDir: Boolean, val size: Long = 0)
 
-/** Minimal read-only file access. Paths are '/'-separated and relative to the share / base URL; "" is the root. */
+/** Minimal file access. Paths are '/'-separated and relative to the share / base URL; "" is the root. */
 interface Remote : AutoCloseable {
     fun list(path: String): List<Entry>
     fun open(path: String): InputStream
+    /** Creates the file [path] and fills it with [write], which must not close the stream. Fails if [path] exists, where the server can tell. */
+    fun create(path: String, write: (OutputStream) -> Unit)
+    /** Deletes a file, or a folder ([isDir]) with everything in it. */
+    fun delete(path: String, isDir: Boolean)
 }
 
 private fun segs(p: String) = p.split('/').filter { it.isNotEmpty() }
@@ -101,6 +108,22 @@ class WebDav(base: String, user: String, pass: String) : Remote {
         return r.body.byteStream() // closing the stream releases the response
     }
 
+    override fun create(path: String, write: (OutputStream) -> Unit) {
+        val body = object : RequestBody() {
+            override fun contentType() = "application/octet-stream".toMediaType()
+            override fun isOneShot() = true // the picked file can't be read twice, so never retry
+            override fun writeTo(sink: BufferedSink) = write(sink.outputStream())
+        }
+        // If-None-Match: never overwrite a file that appeared since the vault listed the folder
+        call(request(url(path, false)).put(body).header("If-None-Match", "*").build(), path)
+    }
+
+    override fun delete(path: String, isDir: Boolean) = call(request(url(path, isDir)).delete().build(), path)
+
+    private fun call(req: Request, path: String) = http.newCall(req).execute().use { r ->
+        if (!r.isSuccessful) throw IOException(if (r.code == 412) "/$path already exists" else "WebDAV ${r.code} for /$path")
+    }
+
     override fun close() { http.dispatcher.executorService.shutdown(); http.connectionPool.evictAll() }
 }
 
@@ -111,6 +134,7 @@ class WebDav(base: String, user: String, pass: String) : Remote {
  */
 class DocTree(
     private val rootId: String, private val children: (String) -> List<Doc>, private val openDoc: (String) -> InputStream,
+    private val createDoc: (parentId: String, name: String) -> OutputStream, private val deleteDoc: (String) -> Unit,
 ) : Remote {
     class Doc(val id: String, val name: String, val isDir: Boolean, val size: Long)
 
@@ -136,10 +160,20 @@ class DocTree(
     }
 
     override fun open(path: String): InputStream = openDoc(id(path))
+
+    override fun create(path: String, write: (OutputStream) -> Unit) =
+        createDoc(id(path.substringBeforeLast('/', "")), path.substringAfterLast('/')).use(write)
+
+    override fun delete(path: String, isDir: Boolean) {
+        val p = segs(path).joinToString("/")
+        deleteDoc(id(p))
+        ids.keys.removeIf { it == p || it.startsWith("$p/") }
+    }
+
     override fun close() {}
 }
 
-/** A folder the user picked with Android's folder picker; reading it needs the persisted read permission on [tree]. */
+/** A folder the user picked with Android's folder picker; needs the persisted read (and, to change it, write) permission on [tree]. */
 fun docTree(resolver: ContentResolver, tree: Uri): DocTree {
     val cols = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE)
     return DocTree(DocumentsContract.getTreeDocumentId(tree),
@@ -152,7 +186,21 @@ fun docTree(resolver: ContentResolver, tree: Uri): DocTree {
             } ?: throw IOException("Can't read the folder. Was it removed, or its access withdrawn?")
         },
         openDoc = { id -> resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, id)) ?: throw FileNotFoundException(id) },
+        createDoc = { parent, name -> writing {
+            // octet-stream: the provider keeps the name as given instead of adding an extension
+            val uri = DocumentsContract.createDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, parent),
+                "application/octet-stream", name) ?: throw IOException("Can't write to this folder")
+            resolver.openOutputStream(uri) ?: throw IOException("Can't write to this folder")
+        } },
+        deleteDoc = { id -> writing {
+            if (!DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, id))) throw IOException("Can't delete")
+        } },
     )
+}
+
+// folders picked by Goodview before 2.2 were granted read access only
+private fun <T> writing(block: () -> T): T = try { block() } catch (x: SecurityException) {
+    throw IOException("No permission to change this folder. Edit the server and choose the folder again.", x)
 }
 
 /** The picked folder's name as the picker shows it, for the server card. */
@@ -189,6 +237,12 @@ class Smb(host: String, share: String, user: String, pass: String) : Remote {
             override fun close() { super.close(); f.close() }
         }
     }
+
+    override fun create(path: String, write: (OutputStream) -> Unit) =
+        disk.openFile(p(path), EnumSet.of(AccessMask.GENERIC_WRITE), null, SMB2ShareAccess.ALL, SMB2CreateDisposition.FILE_CREATE, null)
+            .use { f -> f.outputStream.use(write) }
+
+    override fun delete(path: String, isDir: Boolean) = if (isDir) disk.rmdir(p(path), true) else disk.rm(p(path))
 
     override fun close() = client.close()
 }

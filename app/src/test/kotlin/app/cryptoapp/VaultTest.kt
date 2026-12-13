@@ -16,6 +16,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.io.InterruptedIOException
 import java.nio.ByteBuffer
 import java.security.MessageDigest
@@ -28,6 +29,12 @@ import javax.crypto.spec.SecretKeySpec
 class LocalRemote(private val root: File) : Remote {
     override fun list(path: String) = File(root, path).listFiles()!!.map { Entry(it.name, it.isDirectory, it.length()) }
     override fun open(path: String): InputStream = File(root, path).inputStream()
+    override fun create(path: String, write: (OutputStream) -> Unit) {
+        val f = File(root, path)
+        if (!f.createNewFile()) throw IOException("$path exists")
+        f.outputStream().use(write)
+    }
+    override fun delete(path: String, isDir: Boolean) { check(File(root, path).deleteRecursively()) }
     override fun close() {}
 }
 
@@ -131,7 +138,9 @@ class VaultTest {
         var queries = 0
         val tree = DocTree(root.absolutePath,
             children = { id -> queries++; File(id).listFiles()!!.map { DocTree.Doc(it.absolutePath, it.name, it.isDirectory, it.length()) } },
-            openDoc = { id -> File(id).inputStream() })
+            openDoc = { id -> File(id).inputStream() },
+            createDoc = { parent, name -> File(parent, name).outputStream() },
+            deleteDoc = { id -> check(File(id).deleteRecursively()) })
         val v = Vault(tree, "", "pw")
         val top = v.list("").associateBy { it.name }
         assertEquals(setOf("photo.jpg", longName, "Sub"), top.keys)
@@ -141,6 +150,46 @@ class VaultTest {
         v.list("")
         assertTrue("known folders are not walked again", queries - before <= 4)
         assertThrows(java.io.FileNotFoundException::class.java) { tree.open("d/nope") }
+
+        val added = v.add("", "new.jpg", "fresh".byteInputStream())
+        assertEquals("fresh", read(v, v.list("").first { it.name == "new.jpg" }))
+        v.delete(added)
+        v.delete(top.getValue(longName))
+        assertEquals(setOf("photo.jpg", "Sub"), v.list("").map { it.name }.toSet())
+    }
+
+    @Test fun addsAndDeletesFiles() {
+        val root = makeVault(CryptorProvider.Scheme.SIV_GCM)
+        val v = Vault(LocalRemote(root), "", "pw")
+        val subId = v.list("").first { it.name == "Sub" }.ref
+        val big = ByteArray(100_000) { it.toByte() } // more than one 32 KiB chunk
+        val added = v.add(subId, "new.mp4", big.inputStream())
+        assertEquals(big.size.toLong(), added.size)
+        val listed = v.list(subId).first { it.name == "new.mp4" }
+        assertEquals(big.size.toLong(), listed.size)
+        assertTrue(big.contentEquals(tmp.newFile().also { v.decrypt(listed.ref, it) }.readBytes()))
+        assertThrows(IOException::class.java) { v.add(subId, "new.mp4", "again".byteInputStream()) }
+        assertThrows(IOException::class.java) { v.add("", "y".repeat(200), "long".byteInputStream()) }
+        assertEquals("Caf\u00e9.jpg", v.add("", "Cafe\u0301.jpg", "mac".byteInputStream()).name) // stored as Cryptomator does
+        assertThrows(IOException::class.java) { v.add("", "Caf\u00e9.jpg", "twin".byteInputStream()) }
+
+        v.delete(listed)
+        v.delete(v.list("").first { it.name == longName }) // its .c9s folder goes too
+        assertEquals(setOf("clip.mp4"), v.list(subId).map { it.name }.toSet())
+        assertEquals(setOf("photo.jpg", "Sub", "Caf\u00e9.jpg"), v.list("").map { it.name }.toSet())
+    }
+
+    @Test fun aFailedAddLeavesNoFileBehind() {
+        val root = makeVault(CryptorProvider.Scheme.SIV_GCM)
+        val v = Vault(LocalRemote(root), "", "pw")
+        val before = root.walk().count()
+        val broken = object : InputStream() {
+            var n = 0
+            override fun read() = if (n++ < 50_000) 1 else throw IOException("picked file went away")
+        }
+        assertThrows(IOException::class.java) { v.add("", "half.mp4", broken) }
+        assertEquals(before, root.walk().count())
+        assertEquals(setOf("photo.jpg", longName, "Sub"), v.list("").map { it.name }.toSet())
     }
 
     @Test fun reportsIoErrorsInsteadOfHidingEntries() {

@@ -3,9 +3,41 @@ package app.cryptoapp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
+import com.sun.net.httpserver.HttpServer
+import java.io.IOException
+import java.net.InetSocketAddress
 
 class RemoteTest {
+    @Test fun webDavUploadsNeverOverwrite() {
+        val stored = HashMap<String, String>() // a tiny WebDAV server that honours If-None-Match like Nextcloud
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { x ->
+                val path = x.requestURI.path
+                val code = when {
+                    x.requestMethod == "PUT" && x.requestHeaders.getFirst("If-None-Match") == "*" && path in stored -> 412
+                    x.requestMethod == "PUT" -> { stored[path] = x.requestBody.readBytes().decodeToString(); 201 }
+                    x.requestMethod == "DELETE" -> if (stored.remove(path) != null) 204 else 404
+                    else -> 405
+                }
+                x.sendResponseHeaders(code, -1); x.close()
+            }
+            start()
+        }
+        try {
+            WebDav("http://127.0.0.1:${http.address.port}/dav/", "u", "p").use { dav ->
+                dav.create("d/a.c9r") { it.write("first".toByteArray()) }
+                assertEquals("first", stored["/dav/d/a.c9r"])
+                val e = assertThrows(IOException::class.java) { dav.create("d/a.c9r") { it.write("second".toByteArray()) } }
+                assertTrue(e.message!!.contains("already exists"))
+                assertEquals("first", stored["/dav/d/a.c9r"])
+                dav.delete("d/a.c9r", false)
+                assertTrue(stored.isEmpty())
+            }
+        } finally { http.stop(0) }
+    }
+
     private fun parse(xml: String, self: String) =
         parsePropfind(xml.byteInputStream(), self.split('/').filter { it.isNotEmpty() }).map { it.name to it.isDir }
 

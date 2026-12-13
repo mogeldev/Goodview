@@ -123,7 +123,8 @@ fun Vaults(onUnlocked: (Session) -> Unit) {
                 save(servers.filterIndexed { i, _ -> i != sc.s })
                 // hand back the folder access, unless another saved server still uses that folder
                 if (gone.local && servers.none { it.url == gone.url }) try {
-                    resolver.releasePersistableUriPermission(Uri.parse(gone.url), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    resolver.releasePersistableUriPermission(Uri.parse(gone.url),
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 } catch (_: SecurityException) {} // already gone, e.g. the folder was deleted
                 home()
             })
@@ -256,10 +257,12 @@ private fun ServerForm(old: Server?, onBack: () -> Unit, onSave: (Server) -> Uni
     val keepPass = kept.isNotEmpty()
     val badUrl = type == "dav" && u.isNotEmpty() && u.toHttpUrlOrNull() == null
     val resolver = LocalContext.current.contentResolver
-    // read-only access to the picked folder, kept across restarts (no storage permission needed)
+    // access to the picked folder, kept across restarts (no storage permission needed); write lets the user add and delete files
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val rw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            try { resolver.takePersistableUriPermission(uri, rw) } // a read-only source grants no write: then read only
+            catch (_: SecurityException) { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             url = uri.toString(); title = treeName(resolver, uri)
         }
     }

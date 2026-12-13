@@ -5,6 +5,7 @@ import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.text.format.Formatter
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -14,11 +15,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -66,6 +70,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -88,7 +93,7 @@ class MainActivity : ComponentActivity() {
 
 /** An open vault plus what the gallery header says about it. Per folder (by dirId): its loaded [listings] and [scroll] position. */
 class Session(val vault: Vault, val name: String, val proto: String) {
-    val listings = HashMap<String, List<VEntry>>() // gone with the session on lock
+    val listings = mutableStateMapOf<String, List<VEntry>>() // gone with the session on lock; the list redraws when it changes
     val scroll = HashMap<String, LazyListState>() // back from the viewer or a subfolder lands where you left off
 }
 
@@ -152,19 +157,46 @@ fun Browser(
     val listings = session.listings
     val proto = session.proto
     val listState = remember(dirId) { session.scroll.getOrPut(dirId) { LazyListState() } }
-    var rows by remember(dirId) { mutableStateOf(listings[dirId]) } // a folder seen in this session shows at once
+    val rows = listings[dirId] // a folder seen in this session shows at once
     var error by remember(dirId) { mutableStateOf<String?>(null) }
     var reloads by remember(dirId) { mutableIntStateOf(0) } // pull down to refresh: the cache never notices server changes
     var refreshing by remember(dirId) { mutableStateOf(false) }
     var filter by remember { mutableStateOf("All") }
     var sort by remember { mutableStateOf(Sort.Name) }
     var sortMenu by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf<String?>(null) } // what adding or deleting is doing, or why it failed
+    var busy by remember { mutableStateOf(false) }
+    var toDelete by remember { mutableStateOf<VEntry?>(null) }
+    // Browser stays on screen across folders, so this scope finishes work started in a folder the user has since left
+    val scope = rememberCoroutineScope()
+    val resolver = LocalContext.current.contentResolver
+    fun change(dir: String, edit: (List<VEntry>) -> List<VEntry>) { listings[dir]?.let { listings[dir] = edit(it) } }
+    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val target = dirId
+        busy = true
+        scope.launch {
+            try {
+                for ((i, uri) in uris.withIndex()) {
+                    val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: uri.lastPathSegment ?: "file"
+                    note = if (uris.size > 1) "Adding ${i + 1} of ${uris.size}: $name" else "Adding $name"
+                    val added = withContext(Dispatchers.IO) { // not interruptible: a lock waits for this file instead of cutting it off
+                        (resolver.openInputStream(uri) ?: throw IOException("Can't read $name")).use { vault.add(target, name, it) }
+                    }
+                    change(target) { it + added }
+                }
+                note = null
+            } catch (t: Throwable) { ensureActive(); note = t.message ?: t.toString() }
+            busy = false
+        }
+    }
     LaunchedEffect(dirId, reloads) {
         if (reloads == 0 && rows != null) return@LaunchedEffect
         try {
             // left before it finished: interrupt, so list() cancels its queued lookups instead of holding up the next folder
             val r = runInterruptible(Dispatchers.IO) { vault.list(dirId) }
-            listings[dirId] = r; rows = r; error = null
+            listings[dirId] = r; error = null
         } catch (t: Throwable) { ensureActive(); error = t.message ?: t.toString() } // screen already left (vault closed): stay quiet
         refreshing = false
     }
@@ -185,6 +217,11 @@ fun Browser(
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(rows?.let { "${it.size} items · $proto" } ?: proto, fontSize = 13.sp, color = Mid.Muted)
             }
+            IconButton(onClick = { pickFiles.launch(arrayOf("*/*")) }, enabled = !busy,
+                modifier = Modifier.size(44.dp).background(Mid.Surface, RoundedCornerShape(14.dp))) {
+                Icon(Glyph.Plus, contentDescription = "Add files", tint = if (busy) Mid.Muted else Mid.Text, modifier = Modifier.size(20.dp))
+            }
+            Spacer(Modifier.width(8.dp))
             IconButton(onClick = onLock, modifier = Modifier.size(44.dp).background(Mid.Surface, RoundedCornerShape(14.dp))) {
                 Icon(Glyph.Lock, contentDescription = "Lock vault", tint = Mid.Text, modifier = Modifier.size(20.dp))
             }
@@ -209,22 +246,48 @@ fun Browser(
             }
         }
         Spacer(Modifier.height(8.dp))
+        note?.let { Text(it, color = if (busy) Mid.Muted else Mid.Error, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)) }
         error?.let { Text(it, color = Mid.Error, modifier = Modifier.padding(24.dp)) }
         if (rows == null && error == null) CircularProgressIndicator(Modifier.padding(24.dp), color = Mid.Accent)
         if (rows != null && shown.isEmpty()) Text("Nothing here", color = Mid.Muted, modifier = Modifier.padding(24.dp))
         PullToRefreshBox(refreshing, onRefresh = { refreshing = true; reloads++ }, Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize(), listState, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
                 items(shown, key = { it.ref }) { e ->
-                    FileRow(e) { if (e.isDir) onDir(e) else onFile(media, media.indexOf(e)) }
+                    FileRow(e, onLongClick = { if (!e.isDir && !busy) toDelete = e }) { if (e.isDir) onDir(e) else onFile(media, media.indexOf(e)) }
                 }
             }
         }
     }
+    toDelete?.let { e ->
+        AlertDialog(
+            onDismissRequest = { toDelete = null },
+            confirmButton = {
+                TextButton(onClick = {
+                    toDelete = null
+                    val target = dirId
+                    busy = true; note = "Deleting ${e.name}"
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { vault.delete(e) }
+                            change(target) { l -> l.filter { it.ref != e.ref } }
+                            note = null
+                        } catch (t: Throwable) { ensureActive(); note = t.message ?: t.toString() }
+                        busy = false
+                    }
+                }) { Text("Delete", color = Mid.Error) }
+            },
+            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancel", color = Mid.Text) } },
+            title = { Text("Delete ${e.name}?") },
+            text = { Text("The file is removed from the vault. This can't be undone.") },
+            containerColor = Mid.Surface,
+        )
+    }
 }
 
-/** One list row: icon, name, and format + size (no previews, by design). */
+/** One list row: icon, name, and format + size (no previews, by design). Long press on a file offers to delete it. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FileRow(e: VEntry, onClick: () -> Unit) {
+private fun FileRow(e: VEntry, onLongClick: () -> Unit, onClick: () -> Unit) {
     val kind = ext(e.name)
     val ok = e.isDir || kind in MEDIA
     val ctx = LocalContext.current
@@ -235,7 +298,9 @@ private fun FileRow(e: VEntry, onClick: () -> Unit) {
         else -> kind.uppercase()
     }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(enabled = ok, onClick = onClick)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            .combinedClickable(onLongClickLabel = if (e.isDir) null else "Delete", onLongClick = if (e.isDir) null else onLongClick,
+                onClick = { if (ok) onClick() })
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
