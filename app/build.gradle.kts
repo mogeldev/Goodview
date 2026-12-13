@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -19,6 +21,22 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // Release key and passwords live in keystore.properties next to settings.gradle.kts (git-ignored), never in the repo.
+    // Without that file, release builds fail to sign; debug builds don't need it.
+    signingConfigs {
+        create("release") {
+            val f = rootProject.file("keystore.properties")
+            if (f.exists()) {
+                val p = Properties().apply { f.inputStream().use(::load) }
+                storeFile = file(p.getProperty("storeFile"))
+                storePassword = p.getProperty("storePassword")
+                keyAlias = p.getProperty("keyAlias")
+                keyPassword = p.getProperty("keyPassword")
+            }
+        }
+    }
+    // release = not debuggable, so run-as and debuggers can't reach the app's files or an open vault's key
+    buildTypes { release { signingConfig = signingConfigs.getByName("release") } }
     buildFeatures { compose = true }
     packaging { resources { excludes += setOf("META-INF/*.kotlin_module", "META-INF/versions/**", "META-INF/DEPENDENCIES", "META-INF/INDEX.LIST", "META-INF/{AL2.0,LGPL2.1}") } }
 }

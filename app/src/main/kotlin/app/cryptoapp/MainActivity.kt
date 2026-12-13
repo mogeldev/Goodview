@@ -63,6 +63,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -161,15 +162,18 @@ fun Browser(
     LaunchedEffect(dirId, reloads) {
         if (reloads == 0 && rows != null) return@LaunchedEffect
         try {
-            val r = withContext(Dispatchers.IO) { vault.list(dirId) }
+            // left before it finished: interrupt, so list() cancels its queued lookups instead of holding up the next folder
+            val r = runInterruptible(Dispatchers.IO) { vault.list(dirId) }
             listings[dirId] = r; rows = r; error = null
         } catch (t: Throwable) { ensureActive(); error = t.message ?: t.toString() } // screen already left (vault closed): stay quiet
         refreshing = false
     }
-    val shown = sorted(rows.orEmpty(), sort).filter {
-        it.isDir || when (filter) { "Photos" -> ext(it.name) in IMAGES; "Videos" -> ext(it.name) in VIDEOS; else -> true }
+    val shown = remember(rows, sort, filter) {
+        sorted(rows.orEmpty(), sort).filter {
+            it.isDir || when (filter) { "Photos" -> ext(it.name) in IMAGES; "Videos" -> ext(it.name) in VIDEOS; else -> true }
+        }
     }
-    val media = shown.filter { !it.isDir && ext(it.name) in MEDIA } // swipe set = what the list shows
+    val media = remember(shown) { shown.filter { !it.isDir && ext(it.name) in MEDIA } } // swipe set = what the list shows
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(start = if (canGoUp) 4.dp else 24.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
