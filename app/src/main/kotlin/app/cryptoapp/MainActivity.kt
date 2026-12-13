@@ -24,12 +24,14 @@ import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +42,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,8 +85,11 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** An open vault plus what the gallery header says about it. */
-class Session(val vault: Vault, val name: String, val proto: String)
+/** An open vault plus what the gallery header says about it. Per folder (by dirId): its loaded [listings] and [scroll] position. */
+class Session(val vault: Vault, val name: String, val proto: String) {
+    val listings = HashMap<String, List<VEntry>>() // gone with the session on lock
+    val scroll = HashMap<String, LazyListState>() // back from the viewer or a subfolder lands where you left off
+}
 
 @Composable
 fun App(cache: File) {
@@ -126,7 +134,7 @@ fun App(cache: File) {
     else Box(Modifier.fillMaxSize()) {
         // Browser stays composed under the viewer, so closing a file keeps the listing and scroll position
         Box(Modifier.safeDrawingPadding()) {
-            Browser(s.vault, stack.last().first, stack.last().second, s.proto, canGoUp = stack.size > 1,
+            Browser(s, stack.last().first, stack.last().second, canGoUp = stack.size > 1,
                 onUp = { stack = stack.dropLast(1) }, onLock = { lock() },
                 onDir = { stack = stack + (it.ref to it.name) }, onFile = { list, i -> open = list to i })
         }
@@ -136,17 +144,29 @@ fun App(cache: File) {
 
 @Composable
 fun Browser(
-    vault: Vault, dirId: String, title: String, proto: String, canGoUp: Boolean,
+    session: Session, dirId: String, title: String, canGoUp: Boolean,
     onUp: () -> Unit, onLock: () -> Unit, onDir: (VEntry) -> Unit, onFile: (List<VEntry>, Int) -> Unit,
 ) {
-    var rows by remember(dirId) { mutableStateOf<List<VEntry>?>(null) }
+    val vault = session.vault
+    val listings = session.listings
+    val proto = session.proto
+    val listState = remember(dirId) { session.scroll.getOrPut(dirId) { LazyListState() } }
+    var rows by remember(dirId) { mutableStateOf(listings[dirId]) } // a folder seen in this session shows at once
     var error by remember(dirId) { mutableStateOf<String?>(null) }
+    var reloads by remember(dirId) { mutableIntStateOf(0) } // pull down to refresh: the cache never notices server changes
+    var refreshing by remember(dirId) { mutableStateOf(false) }
     var filter by remember { mutableStateOf("All") }
-    LaunchedEffect(dirId) {
-        try { rows = withContext(Dispatchers.IO) { vault.list(dirId).sortedWith(compareBy({ !it.isDir }, { it.name.lowercase() })) } }
-        catch (t: Throwable) { ensureActive(); error = t.message ?: t.toString() } // screen already left (vault closed): stay quiet
+    var sort by remember { mutableStateOf(Sort.Name) }
+    var sortMenu by remember { mutableStateOf(false) }
+    LaunchedEffect(dirId, reloads) {
+        if (reloads == 0 && rows != null) return@LaunchedEffect
+        try {
+            val r = withContext(Dispatchers.IO) { vault.list(dirId) }
+            listings[dirId] = r; rows = r; error = null
+        } catch (t: Throwable) { ensureActive(); error = t.message ?: t.toString() } // screen already left (vault closed): stay quiet
+        refreshing = false
     }
-    val shown = rows.orEmpty().filter {
+    val shown = sorted(rows.orEmpty(), sort).filter {
         it.isDir || when (filter) { "Photos" -> ext(it.name) in IMAGES; "Videos" -> ext(it.name) in VIDEOS; else -> true }
     }
     val media = shown.filter { !it.isDir && ext(it.name) in MEDIA } // swipe set = what the list shows
@@ -165,16 +185,34 @@ fun Browser(
                 Icon(Glyph.Lock, contentDescription = "Lock vault", tint = Mid.Text, modifier = Modifier.size(20.dp))
             }
         }
-        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             for (option in listOf("All", "Photos", "Videos")) Pill(option, filter == option) { filter = option }
+            Spacer(Modifier.weight(1f))
+            Box {
+                TextButton(onClick = { sortMenu = true }, Modifier.semantics { contentDescription = "Sort by ${sort.label}" }) {
+                    Icon(Glyph.Sort, contentDescription = null, tint = Mid.Soft, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(sort.label, color = Mid.Soft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+                DropdownMenu(sortMenu, onDismissRequest = { sortMenu = false }, containerColor = Mid.Surface) {
+                    for (option in Sort.entries) DropdownMenuItem(
+                        text = { Text(option.menu, color = Mid.Text, fontWeight = if (option == sort) FontWeight.SemiBold else FontWeight.Normal) },
+                        trailingIcon = { if (option == sort) Text("✓", color = Mid.AccentSoft) },
+                        onClick = { sort = option; sortMenu = false },
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(8.dp))
         error?.let { Text(it, color = Mid.Error, modifier = Modifier.padding(24.dp)) }
         if (rows == null && error == null) CircularProgressIndicator(Modifier.padding(24.dp), color = Mid.Accent)
         if (rows != null && shown.isEmpty()) Text("Nothing here", color = Mid.Muted, modifier = Modifier.padding(24.dp))
-        LazyColumn(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-            items(shown, key = { it.ref }) { e ->
-                FileRow(e) { if (e.isDir) onDir(e) else onFile(media, media.indexOf(e)) }
+        PullToRefreshBox(refreshing, onRefresh = { refreshing = true; reloads++ }, Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize(), listState, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                items(shown, key = { it.ref }) { e ->
+                    FileRow(e) { if (e.isDir) onDir(e) else onFile(media, media.indexOf(e)) }
+                }
             }
         }
     }
@@ -211,6 +249,17 @@ private fun FileRow(e: VEntry, onClick: () -> Unit) {
 
 private fun ext(name: String) = name.substringAfterLast('.', "").lowercase()
 
+internal enum class Sort(val label: String, val menu: String) {
+    Name("Name", "Name (A–Z)"), Size("Size", "Size (largest first)"), Type("Type", "File type")
+}
+
+/** Folders first, by name; files by [by], ties by name. Unknown sizes (-1) end up last. */
+internal fun sorted(list: List<VEntry>, by: Sort): List<VEntry> = list.sortedWith(
+    compareBy<VEntry> { !it.isDir }
+        .then(if (by == Sort.Size) compareByDescending { it.size } else if (by == Sort.Type) compareBy { ext(it.name) } else compareBy { 0 })
+        .thenBy { it.name.lowercase() },
+)
+
 private fun clock(seconds: Float) = seconds.toInt().coerceAtLeast(0).let { "%d:%02d".format(it / 60, it % 60) }
 
 @Composable
@@ -224,11 +273,16 @@ fun Viewer(vault: Vault, media: List<VEntry>, start: Int, cache: File, onClose: 
         bars?.hide(WindowInsetsCompat.Type.systemBars())
         onStopOrDispose { bars?.show(WindowInsetsCompat.Type.systemBars()) }
     }
+    // no sleep while viewing photos or videos; the file list and unlock screens keep the phone's normal timeout
+    val view = LocalView.current
+    DisposableEffect(view) { view.keepScreenOn = true; onDispose { view.keepScreenOn = false } }
     val pager = rememberPagerState(start) { media.size }
     var chrome by remember { mutableStateOf(true) } // top bar and video controls; a tap toggles them
+    var loop by remember { mutableStateOf(false) } // kept while swiping, like a player's repeat mode
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(pager, Modifier.fillMaxSize(), key = { media[it].ref }) { i ->
-            Page(vault, media[i], cache, active = pager.settledPage == i, chrome = chrome, onTap = { chrome = !chrome })
+            Page(vault, media[i], cache, active = pager.settledPage == i, chrome = chrome, onTap = { chrome = !chrome },
+                loop = loop, onLoop = { loop = !loop })
         }
         if (chrome) Row(
             Modifier.fillMaxWidth().background(Mid.Overlay)
@@ -248,7 +302,7 @@ fun Viewer(vault: Vault, media: List<VEntry>, start: Int, cache: File, onClose: 
 
 @OptIn(ExperimentalFoundationApi::class) // transformable(canPan) lets the pager swipe at 1x
 @Composable
-fun Page(vault: Vault, e: VEntry, cache: File, active: Boolean, chrome: Boolean, onTap: () -> Unit) {
+fun Page(vault: Vault, e: VEntry, cache: File, active: Boolean, chrome: Boolean, onTap: () -> Unit, loop: Boolean, onLoop: () -> Unit) {
     val kind = ext(e.name)
     // shortcut: whole file is decrypted to cache before showing (no streaming/seek-on-demand); upgrade for huge videos
     val tmp = remember(e) { File.createTempFile("view", ".$kind", cache) /* prefix needs >= 3 chars */ }
@@ -256,12 +310,16 @@ fun Page(vault: Vault, e: VEntry, cache: File, active: Boolean, chrome: Boolean,
     var drawable by remember(e) { mutableStateOf<Drawable?>(null) }
     var ready by remember(e) { mutableStateOf(false) }
     var error by remember(e) { mutableStateOf<String?>(null) }
+    var percent by remember(e) { mutableIntStateOf(if (e.size > 0) 0 else -1) } // -1: size unknown, so no percentage
 
     LaunchedEffect(e) {
         try {
             withContext(Dispatchers.IO) {
                 // swiped away: stop downloading within one chunk instead of fetching the whole file
-                vault.decrypt(e.ref, tmp) { !isActive }
+                vault.decrypt(e.ref, tmp, progress = { n ->
+                    // only whole-percent steps reach Compose, not one update per 64 KB chunk
+                    if (e.size > 0) (n * 100 / e.size).toInt().coerceAtMost(100).let { if (it != percent) percent = it }
+                }) { !isActive }
                 if (kind in IMAGES) drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(tmp)) { dec, info, _ ->
                     val m = maxOf(info.size.width, info.size.height)
                     if (m > 4096) dec.setTargetSize(info.size.width * 4096 / m, info.size.height * 4096 / m)
@@ -279,8 +337,14 @@ fun Page(vault: Vault, e: VEntry, cache: File, active: Boolean, chrome: Boolean,
 
     Box(Modifier.fillMaxSize(), Alignment.Center) {
         error?.let { Text(it, color = Color.White, modifier = Modifier.padding(24.dp)) }
-        if (!ready && error == null) CircularProgressIndicator(color = Mid.Accent)
-        if (ready && active && kind in VIDEOS) MpvVideo(tmp, chrome, onTap)
+        if (!ready && error == null) {
+            if (percent < 0) CircularProgressIndicator(color = Mid.Accent)
+            else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                CircularProgressIndicator(progress = { percent / 100f }, color = Mid.Accent, trackColor = Mid.Line)
+                Text("$percent% · ${Formatter.formatShortFileSize(LocalContext.current, e.size)}", fontSize = 13.sp, color = Mid.OverlayText)
+            }
+        }
+        if (ready && active && kind in VIDEOS) MpvVideo(tmp, chrome, onTap, loop, onLoop)
         drawable?.let { d -> if (ready) {
             var scale by remember { mutableFloatStateOf(1f) }
             var off by remember { mutableStateOf(Offset.Zero) }
@@ -317,7 +381,7 @@ internal fun clampPan(o: Offset, viewW: Int, viewH: Int, imgW: Int, imgH: Int, s
 
 /** libmpv: hardware decoding where possible, FFmpeg software decoding otherwise. Tap toggles the controls. */
 @Composable
-fun MpvVideo(file: File, chrome: Boolean, onTap: () -> Unit) {
+fun MpvVideo(file: File, chrome: Boolean, onTap: () -> Unit, loop: Boolean, onLoop: () -> Unit) {
     val ctx = LocalContext.current
     val dead = remember { AtomicBoolean() }
     val mpv = remember {
@@ -337,6 +401,7 @@ fun MpvVideo(file: File, chrome: Boolean, onTap: () -> Unit) {
     DisposableEffect(mpv) { onDispose { dead.set(true); detach(); mpv.destroy() } }
     // Home / screen off: losing the surface does not stop mpv, so the audio would keep playing
     LifecycleStartEffect(mpv) { onStopOrDispose { if (!dead.get()) mpv.setPropertyBoolean("pause", true) } }
+    LaunchedEffect(mpv, loop) { mpv.setPropertyString("loop-file", if (loop) "inf" else "no") }
     LaunchedEffect(mpv, seek) {
         while (true) {
             if (!seek.isDragging) mpv.getPropertyDouble("time-pos")?.let { seek.value = it.toFloat().coerceIn(0f, dur) }
@@ -379,15 +444,23 @@ fun MpvVideo(file: File, chrome: Boolean, onTap: () -> Unit) {
                 colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Mid.Accent, inactiveTrackColor = Mid.Line))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(clock(seek.value), fontSize = 13.sp, color = Mid.OverlayText)
-                FilledIconButton(
-                    onClick = {
-                        // at the end mpv holds the last frame (keep-open); Play then starts over
-                        if (paused && mpv.getPropertyBoolean("eof-reached") == true) mpv.command(arrayOf("seek", "0", "absolute"))
-                        mpv.command(arrayOf("cycle", "pause")); paused = !paused
-                    },
-                    shape = CircleShape, modifier = Modifier.size(56.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White, contentColor = Color.Black),
-                ) { Icon(if (paused) Glyph.Play else Glyph.Pause, contentDescription = if (paused) "Play" else "Pause", modifier = Modifier.size(22.dp)) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    // loop sits left of Play, an equal gap on the right keeps Play centred
+                    IconToggleButton(loop, onCheckedChange = { onLoop() }, Modifier.size(48.dp)) {
+                        Icon(Glyph.Repeat, contentDescription = "Loop video", tint = if (loop) Mid.AccentSoft else Mid.OverlayText,
+                            modifier = Modifier.size(22.dp))
+                    }
+                    FilledIconButton(
+                        onClick = {
+                            // at the end mpv holds the last frame (keep-open); Play then starts over
+                            if (paused && mpv.getPropertyBoolean("eof-reached") == true) mpv.command(arrayOf("seek", "0", "absolute"))
+                            mpv.command(arrayOf("cycle", "pause")); paused = !paused
+                        },
+                        shape = CircleShape, modifier = Modifier.size(56.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White, contentColor = Color.Black),
+                    ) { Icon(if (paused) Glyph.Play else Glyph.Pause, contentDescription = if (paused) "Play" else "Pause", modifier = Modifier.size(22.dp)) }
+                    Spacer(Modifier.size(48.dp))
+                }
                 Text(clock(dur), fontSize = 13.sp, color = Mid.OverlayText)
             }
             Text("Swipe sideways for the next file", fontSize = 12.sp, color = Mid.Muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())

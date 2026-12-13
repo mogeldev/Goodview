@@ -82,6 +82,8 @@ object Glyph {
     val Play = icon(false, "M8 5v14l11-7z")
     val Pause = icon(false, "M7 5h3v14H7z", "M14 5h3v14h-3z")
     val Plus = icon(true, "M12 5v14", "M5 12h14")
+    val Sort = icon(true, "M4 7h16", "M7 12h10", "M10 17h4")
+    val Repeat = icon(true, "M17 2l4 4-4 4", "M3 11V9a3 3 0 0 1 3-3h15", "M7 22l-4-4 4-4", "M21 13v2a3 3 0 0 1-3 3H3")
     val Edit = icon(true, "M4 20h4L19 9l-4-4L4 16v4z", "M13.5 6.5l4 4")
 }
 

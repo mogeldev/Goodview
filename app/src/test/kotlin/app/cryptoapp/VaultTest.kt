@@ -117,6 +117,14 @@ class VaultTest {
         assertThrows(InterruptedIOException::class.java) { v.decrypt(photo.ref, tmp.newFile()) { true } }
     }
 
+    @Test fun reportsDecryptProgressUpToTheCleartextSize() {
+        val v = Vault(LocalRemote(makeVault(CryptorProvider.Scheme.SIV_GCM)), "", "pw")
+        val photo = v.list("").first { it.name == "photo.jpg" }
+        var last = 0L
+        v.decrypt(photo.ref, tmp.newFile(), progress = { last = it })
+        assertEquals(photo.size, last) // the percentage the viewer shows ends at 100
+    }
+
     @Test fun reportsIoErrorsInsteadOfHidingEntries() {
         val local = LocalRemote(makeVault(CryptorProvider.Scheme.SIV_GCM))
         val flaky = object : Remote by local {

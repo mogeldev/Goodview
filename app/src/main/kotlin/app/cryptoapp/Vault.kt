@@ -100,17 +100,23 @@ class Vault(private val remote: Remote, private val root: String, password: Stri
         -1
     }
 
-    /** Decrypts (and authenticates) the file at [ref] into [out]. Stops with [InterruptedIOException] once [cancelled] is true. */
-    fun decrypt(ref: String, out: File, cancelled: () -> Boolean = { false }) {
+    /**
+     * Decrypts (and authenticates) the file at [ref] into [out], calling [progress] with the cleartext bytes written so far.
+     * Stops with [InterruptedIOException] once [cancelled] is true.
+     */
+    fun decrypt(ref: String, out: File, progress: (Long) -> Unit = {}, cancelled: () -> Boolean = { false }) {
         remote.open(ref).use { ins ->
             Channels.newInputStream(DecryptingReadableByteChannel(Channels.newChannel(ins), cryptor, true)).use { dec ->
                 out.outputStream().use { o ->
                     val buf = ByteArray(64 * 1024)
+                    var written = 0L
                     while (true) {
                         if (cancelled()) throw InterruptedIOException("cancelled")
                         val n = dec.read(buf)
                         if (n < 0) break
                         o.write(buf, 0, n)
+                        written += n
+                        progress(written)
                     }
                 }
             }
