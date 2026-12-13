@@ -20,7 +20,7 @@ Needs JDK 17+ and the Android SDK (platform 37.1). Set `sdk.dir` in `local.prope
 
 The APK is in `app/build/outputs/apk/debug/`. It is built for 64-bit ARM (`arm64-v8a`) only.
 
-Releases are `./gradlew assembleRelease` (not debuggable), signed with a key kept outside the repo. Create the key once with `keytool -genkeypair -keystore <path>/goodview-release.jks -alias goodview -keyalg RSA -keysize 4096 -validity 10000`, back it up, and point a git-ignored `keystore.properties` next to `settings.gradle.kts` at it:
+Releases are `./gradlew assembleRelease` (not debuggable), signed with a key kept outside the repo. Create the key once with `keytool -genkeypair -keystore <path>/goodview-release.jks -alias goodview -keyalg RSA -keysize 4096 -validity 10000`, back it up, and describe it in a properties file outside the repo, named by `goodview.keystore=<path>` in `~/.gradle/gradle.properties` (or a git-ignored `keystore.properties` next to `settings.gradle.kts`):
 
 ```
 storeFile=<path>/goodview-release.jks

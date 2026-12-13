@@ -21,11 +21,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    // Release key and passwords live in keystore.properties next to settings.gradle.kts (git-ignored), never in the repo.
-    // Without that file, release builds fail to sign; debug builds don't need it.
+    // Release key and passwords never live in the repo: a properties file named by the Gradle property goodview.keystore
+    // (e.g. in ~/.gradle/gradle.properties), else a git-ignored keystore.properties next to settings.gradle.kts.
+    // Without either, release builds fail to sign; debug builds don't need it.
     signingConfigs {
         create("release") {
-            val f = rootProject.file("keystore.properties")
+            val f = providers.gradleProperty("goodview.keystore").map { file(it) }.getOrElse(rootProject.file("keystore.properties"))
             if (f.exists()) {
                 val p = Properties().apply { f.inputStream().use(::load) }
                 storeFile = file(p.getProperty("storeFile"))
