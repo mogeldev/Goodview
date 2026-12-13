@@ -1,8 +1,12 @@
 package app.cryptoapp
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -37,14 +41,18 @@ data class VaultLink(val share: String = "", val path: String = "") {
     val where get() = listOf(share, path).filter { it.isNotEmpty() }.joinToString(" / ").ifEmpty { "Top folder" }
 }
 
-/** A saved server and its vaults. [pass] is the Keystore-sealed password (see Secret.kt), "" when none is saved. */
+/**
+ * A saved server and its vaults. [pass] is the Keystore-sealed password (see Secret.kt), "" when none is saved.
+ * Type "local" is a folder on the phone picked with Android's folder picker: [url] is its tree URI, [title] its name.
+ */
 data class Server(
     val type: String = "dav", val url: String = "", val user: String = "", val pass: String = "",
-    val vaults: List<VaultLink> = emptyList(),
+    val vaults: List<VaultLink> = emptyList(), val title: String = "",
 ) {
     val smb get() = type == "smb"
-    val proto get() = if (smb) "SMB" else "WebDAV"
-    val host get() = if (smb) url else url.toHttpUrlOrNull()?.host ?: url
+    val local get() = type == "local"
+    val proto get() = when (type) { "smb" -> "SMB"; "local" -> "Phone"; else -> "WebDAV" }
+    val host get() = when { smb -> url; local -> title.ifEmpty { "Folder on this phone" }; else -> url.toHttpUrlOrNull()?.host ?: url }
     val label get() = if (user.isEmpty()) proto else "$proto · $user"
 }
 
@@ -94,6 +102,7 @@ private sealed interface Screen {
 @Composable
 fun Vaults(onUnlocked: (Session) -> Unit) {
     val prefs = LocalContext.current.getSharedPreferences("conn", Context.MODE_PRIVATE)
+    val resolver = LocalContext.current.contentResolver
     var servers by remember { mutableStateOf(loadServers(prefs.getString("servers", null)) { prefs.getString(it, null) }) }
     fun save(list: List<Server>) { servers = list; prefs.saveServers(list) }
     fun put(s: Int, srv: Server) = save(servers.toMutableList().also { it[s] = srv })
@@ -109,7 +118,15 @@ fun Vaults(onUnlocked: (Session) -> Unit) {
                 if (sc.s < 0) { save(servers + srv); screen = Screen.EditVault(servers.lastIndex, -1) } // a new server needs a vault next
                 else { put(sc.s, srv); home() }
             },
-            onDelete = { save(servers.filterIndexed { i, _ -> i != sc.s }); home() })
+            onDelete = {
+                val gone = servers[sc.s]
+                save(servers.filterIndexed { i, _ -> i != sc.s })
+                // hand back the folder access, unless another saved server still uses that folder
+                if (gone.local && servers.none { it.url == gone.url }) try {
+                    resolver.releasePersistableUriPermission(Uri.parse(gone.url), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: SecurityException) {} // already gone, e.g. the folder was deleted
+                home()
+            })
         is Screen.EditVault -> {
             val srv = servers[sc.s]
             VaultForm(srv, srv.vaults.getOrNull(sc.v), onBack = home,
@@ -228,25 +245,52 @@ private fun ServerForm(old: Server?, onBack: () -> Unit, onSave: (Server) -> Uni
     var type by remember { mutableStateOf(old?.type ?: "dav") }
     var url by remember { mutableStateOf(old?.url.orEmpty()) }
     var user by remember { mutableStateOf(old?.user.orEmpty()) }
+    var title by remember { mutableStateOf(old?.title.orEmpty()) }
     var forget by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val smb = type == "smb"
+    val local = type == "local"
     val u = url.trim()
-    val draft = Server(type, u, user, vaults = old?.vaults.orEmpty())
+    val draft = if (local) Server(type, u, vaults = old?.vaults.orEmpty(), title = title) else Server(type, u, user, vaults = old?.vaults.orEmpty())
     val kept = keptPass(old, draft, forget)
     val keepPass = kept.isNotEmpty()
-    val badUrl = !smb && u.isNotEmpty() && u.toHttpUrlOrNull() == null
+    val badUrl = type == "dav" && u.isNotEmpty() && u.toHttpUrlOrNull() == null
+    val resolver = LocalContext.current.contentResolver
+    // read-only access to the picked folder, kept across restarts (no storage permission needed)
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            url = uri.toString(); title = treeName(resolver, uri)
+        }
+    }
 
     Form(if (old == null) "Add server" else "Edit server", onBack) {
         // fixed once the server exists: its vaults' share fields only make sense for its protocol
         if (old == null) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Pill("WebDAV", !smb) { type = "dav" }
+            Pill("WebDAV", type == "dav") { type = "dav" }
             Pill("SMB", smb) { type = "smb" }
-        } else Text("${old.proto} server", fontSize = 14.sp, color = Mid.Muted)
-        if (smb) Field("Host", url, { url = it }, "Name or IP address, e.g. nas.local")
-        else Field("WebDAV URL", url, { url = it }, if (badUrl) "Enter a full URL starting with https://" else "e.g. https://cloud.example.com/remote.php/dav/files/me/", badUrl)
-        Field("Username", user, { user = it }, if (smb) "Empty for guest access" else null)
-        when {
+            Pill("This phone", local) { type = "local" }
+        } else Text(if (old.local) "Folder on this phone" else "${old.proto} server", fontSize = 14.sp, color = Mid.Muted)
+        if (local) {
+            Row(
+                Modifier.fillMaxWidth().background(Mid.Surface, RoundedCornerShape(18.dp)).padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                IconTile(Glyph.Folder, Mid.AccentSoft)
+                Text(if (u.isEmpty()) "No folder chosen" else title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (u.isEmpty()) Mid.Muted else Mid.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                TextButton(onClick = { pick.launch(null) }) {
+                    Text(if (u.isEmpty()) "Choose" else "Change", color = Mid.AccentSoft, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Text("Pick the folder that holds your vaults, or a vault folder itself. Phone storage, SD cards and apps that share " +
+                "their files with Android all work. Goodview only reads it.", fontSize = 14.sp, color = Mid.Muted)
+        } else {
+            if (smb) Field("Host", url, { url = it }, "Name or IP address, e.g. nas.local")
+            else Field("WebDAV URL", url, { url = it }, if (badUrl) "Enter a full URL starting with https://" else "e.g. https://cloud.example.com/remote.php/dav/files/me/", badUrl)
+            Field("Username", user, { user = it }, if (smb) "Empty for guest access" else null)
+        }
+        if (!local) when {
             keepPass -> Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Password saved on this device", fontSize = 14.sp, color = Mid.Muted, modifier = Modifier.weight(1f))
                 TextButton(onClick = { forget = true }) { Text("Forget", color = Mid.AccentSoft, fontWeight = FontWeight.SemiBold) }
@@ -264,7 +308,8 @@ private fun ServerForm(old: Server?, onBack: () -> Unit, onSave: (Server) -> Uni
         confirmButton = { TextButton(onClick = onDelete) { Text("Delete", color = Mid.Error) } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel", color = Mid.Text) } },
         title = { Text("Delete ${old!!.host}?") },
-        text = { Text("The server, its saved password and its vaults leave this list. Nothing on the server is changed.") },
+        text = { Text(if (old!!.local) "The folder and its vaults leave this list. Nothing in the folder is changed."
+            else "The server, its saved password and its vaults leave this list. Nothing on the server is changed.") },
         containerColor = Mid.Surface,
     )
 }
@@ -277,7 +322,8 @@ private fun VaultForm(srv: Server, old: VaultLink?, onBack: () -> Unit, onSave: 
         Text("On ${srv.host} · ${srv.proto}", fontSize = 14.sp, color = Mid.Muted)
         if (srv.smb) Field("Share", share, { share = it })
         Field("Vault folder", path, { path = it },
-            "The folder that contains vault.cryptomator, e.g. Photos/Vault. Empty for the top folder" + if (srv.smb) " of the share." else ".")
+            "The folder that contains vault.cryptomator, e.g. Photos/Vault. Empty for the top folder" +
+                when { srv.smb -> " of the share."; srv.local -> " you picked."; else -> "." })
         MainButton(if (old == null) "Add vault" else "Save", enabled = !srv.smb || share.isNotBlank()) {
             onSave(VaultLink(if (srv.smb) share.trim() else "", path.replace('\\', '/').trim('/', ' ')))
         }
@@ -297,6 +343,7 @@ private fun UnlockForm(srv: Server, link: VaultLink, onBack: () -> Unit, onPass:
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val resolver = LocalContext.current.contentResolver
 
     Form(link.name, onBack) {
         Row(
@@ -331,7 +378,11 @@ private fun UnlockForm(srv: Server, link: VaultLink, onBack: () -> Unit, onPass:
             scope.launch {
                 try {
                     val vault = withContext(Dispatchers.IO) {
-                        val remote: Remote = if (srv.smb) Smb(srv.url, link.share, srv.user, p) else WebDav(srv.url, srv.user, p)
+                        val remote: Remote = when {
+                            srv.smb -> Smb(srv.url, link.share, srv.user, p)
+                            srv.local -> docTree(resolver, Uri.parse(srv.url))
+                            else -> WebDav(srv.url, srv.user, p)
+                        }
                         val v = try { Vault(remote, link.path, vp) } catch (t: Throwable) { remote.close(); throw t }
                         // user left (Back) while unlocking: nobody will ever close this vault, so do it now
                         if (!isActive) v.close()

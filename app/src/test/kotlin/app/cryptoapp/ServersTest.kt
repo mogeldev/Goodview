@@ -46,7 +46,10 @@ class ServersTest {
         val list = listOf(
             Server("dav", "https://h/dav/", "u", "sealed", listOf(VaultLink("", "A"), VaultLink("", "B/C"))),
             Server("smb", "nas", "", "", emptyList()),
+            Server("local", "content://com.android.externalstorage.documents/tree/primary%3AVaults", vaults = listOf(VaultLink("", "")), title = "Vaults"),
         )
+        assertEquals("Vaults", list[2].host)
+        assertEquals("Phone", list[2].label)
         assertEquals(list, loadServers(serversJson(list)) { error("legacy keys must not be read") })
     }
 }

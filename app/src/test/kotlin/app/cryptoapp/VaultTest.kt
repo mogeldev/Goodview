@@ -125,6 +125,24 @@ class VaultTest {
         assertEquals(photo.size, last) // the percentage the viewer shows ends at 100
     }
 
+    @Test fun readsAVaultInAPickedPhoneFolder() {
+        // stand-in for Android's document ids: a file's absolute path; counts folder queries
+        val root = makeVault(CryptorProvider.Scheme.SIV_GCM)
+        var queries = 0
+        val tree = DocTree(root.absolutePath,
+            children = { id -> queries++; File(id).listFiles()!!.map { DocTree.Doc(it.absolutePath, it.name, it.isDirectory, it.length()) } },
+            openDoc = { id -> File(id).inputStream() })
+        val v = Vault(tree, "", "pw")
+        val top = v.list("").associateBy { it.name }
+        assertEquals(setOf("photo.jpg", longName, "Sub"), top.keys)
+        assertEquals("hello", read(v, top.getValue("photo.jpg")))
+        assertEquals("video", read(v, v.list(top.getValue("Sub").ref).single()))
+        val before = queries
+        v.list("")
+        assertTrue("known folders are not walked again", queries - before <= 4)
+        assertThrows(java.io.FileNotFoundException::class.java) { tree.open("d/nope") }
+    }
+
     @Test fun reportsIoErrorsInsteadOfHidingEntries() {
         val local = LocalRemote(makeVault(CryptorProvider.Scheme.SIV_GCM))
         val flaky = object : Remote by local {
