@@ -1,5 +1,7 @@
 # Goodview
 
+[![Build Status](https://github.com/mogeldev/Goodview/actions/workflows/build.yml/badge.svg)](https://github.com/mogeldev/Goodview/actions/workflows/build.yml)
+
 Android viewer for [Cryptomator](https://github.com/cryptomator/cryptomator) vaults.
 Opens password vaults (format 8) on a WebDAV server or SMB share and shows the photos, GIFs and videos inside.
 
